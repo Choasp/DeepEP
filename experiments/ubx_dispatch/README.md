@@ -91,9 +91,10 @@ uses 10 warmup iterations and 50 measured iterations, verifies every iteration
 against independent data/routing references, and checks payload and route queue
 completion after the batch. Repeat with BS64 and BS128. Keep all rank results;
 the same-stream round barrier is excluded from dispatch timing.
-The BS32/64/128 production variants passed all 60 rounds on all 32 ranks in the
-recorded hardware validation. Those correctness results do not establish latency
-or performance parity with the original build.
+Both the initial native-device migration and the new DeepEP-device API have
+separate revision-bound BS32/64/128 qualification records. See
+[`VALIDATION.md`](VALIDATION.md#deepep-device-api-validation) for the new API
+results. Those correctness checks do not establish performance parity.
 Separate measurements with clock synchronization and full internal profiling are
 recorded in [`VALIDATION.md`](VALIDATION.md#clock-aligned-full-profiling), including
 the timing boundaries and observed rank entry alignment.
@@ -128,4 +129,5 @@ The API's separate two-peer test uses actual SHMEM-created queues and heap
 registrations. It exercises single-SGE and four-SGE writes, completion checks
 and persistent queue state across launches. The EP32 integration retains
 native Host resource creation and changes its device queue operations.
-See [the implementation contract](../../docs/plans/2026-11-29-ep32-shmem-rdma.md).
+See [the API and SHMEM source analysis](RDMA_API.md) and
+[the implementation contract](../../docs/plans/2026-11-29-ep32-shmem-rdma.md).

@@ -1,9 +1,10 @@
 # Migration validation
 
-Validated on 2026-11-29. Local CPU checks used GCC 12.2.0 and Python 3.11.2;
+The initial native-device migration was validated on 2026-11-29. Local CPU checks used GCC 12.2.0 and Python 3.11.2;
 the two-server hardware checks below tested the published implementation commit
 `6863d3b1017e7870a10f69a937488ca13b5481fd`. Subsequent documentation updates do
-not change the tested sources or build configuration.
+not change the sources or build configuration used for that initial result.
+The separate DeepEP device-API qualification is recorded at the end of this file.
 
 - Root standalone mode configured and built with
   `DEEPEP_BUILD_UBX_DISPATCH_ONLY=ON`, `UBX_BUILD_ASCEND=OFF`,
@@ -27,7 +28,7 @@ not change the tested sources or build configuration.
   Ruff (8 errors), Ruff formatting, clang-format and spelling warnings in MegaMoE JIT.
   Unrelated automatic formatting changes were discarded from this branch.
 
-## Hardware results
+## Initial native-device hardware results
 
 Both x86_64 hosts have 16 Ascend950PR devices, CANN 9.2.T101, driver software
 25.9.0.1 and firmware 7.0.9.10.200. Source was fetched on the workstation and
@@ -139,3 +140,55 @@ The original TileXR operator and runtime have also compiled on both hosts, but
 have not been benchmarked there; performance parity remains unmeasured. The
 `core-total` profiling variant was compiled but not executed. DeepEP tensor/handle
 output adaptation and combine remain outside this migration phase.
+
+## DeepEP device API validation
+
+The new device implementation at `13eee615ad759cc3174e44ebb61c64e0fd681294`
+passed the checks below on 2026-11-29, using the same two Ascend950PR hosts and
+CANN 9.2.T101. All communication tests used DeepEP-owned kernel send, SGL,
+poll and quiet operations. The standalone operator retains native Host QP/MR
+creation; the independent API test uses actual SHMEM-created QP1/QP2 and
+symmetric heap MRs. SHMEM QP0 remains SDK-owned.
+
+- CPU: CTest 16/16; Python 48 tests and 27 subtests passed.
+- Two-peer API: both directions passed 32 single-SGE writes and 32 four-SGE
+  writes per peer, with payload verification and state continuation across four
+  launches per stage. Single-SGE advances 32 SQ blocks; four-SGE advances 64.
+  Synchronization uses the Host bootstrap barrier, with no SDK device send,
+  completion, quiet or barrier call.
+- Full BS32 smoke: all 32 ranks passed 10 warmup plus one measured round with
+  independent raw output verification.
+- Production: a separate build used `UBX_RDMA_CAPTURE_VIEW=OFF` and
+  `UBX_USE_DEEPEP_RDMA=ON`. The controller checked the actual compile commands,
+  matched all five artifact hashes between hosts, verified every output round
+  against the existing independent oracle, checked queue completion and checked
+  serial per-device occupancy before and after each case.
+
+| Batch size | Ranks | Warmup + measured rounds per rank | Verified rank-rounds | Result |
+| --- | --- | --- | --- | --- |
+| 32 | 32 | 10 + 50 | 1,920 | Passed |
+| 64 | 32 | 10 + 50 | 1,920 | Passed |
+| 128 | 32 | 10 + 50 | 1,920 | Passed |
+
+These results are bound to Cross-Zone task `ep32-production-qualification`,
+iteration 1, event `green-a2d92c568c9c44a090e0a55a6fe06e00`, script commit
+`09d2c99bb5ef6d247cd2682550afc788c73a5e8f`. API evidence is task
+`ep32-scalar-api-after-cleanup`, event `green-497c56d3c8fc484ba927e91292df1c43`.
+The isolated server root is `/root/deepep-rdma-13eee615ad75`; production output
+is in `results/dispatch-deepep-rdma-production-bs{32,64,128}-01-host{0,1}`.
+
+Before the alignment change, the full kernel failed with a Scalar address
+exception. A separate line-table ELF had an identical executable section and
+mapped the fault to `CompactWqeBatch` construction. Metadata, planning, actual
+vector encoding and epoch preparation all passed isolated 1/56-AIV probes.
+Removing `QueueState`'s type-level 64-byte alignment changed the local Scalar
+frame and allowed the full kernel to pass. GM state addresses still require
+64-byte alignment in both binding overloads, and state size/field offsets are
+unchanged. This identifies a working local-layout change; it does not establish
+that over-aligned C++ objects are generally unsupported by the compiler.
+
+Temporary metadata/encoding probes were removed after diagnosis; the real
+two-peer communication test remains. The original clock-aligned performance
+numbers above describe commit `6863d3b`, not the new device-API implementation.
+The new implementation has correctness qualification; its synchronized
+performance has not been measured in this phase.
