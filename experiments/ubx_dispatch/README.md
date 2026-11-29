@@ -17,14 +17,15 @@ The output descriptor contains the begin/end addresses and 13 expert prefixes.
 ## Build
 
 Use the same CANN/driver installation on both Ascend950 servers. The source
-operator was qualified on CANN 9.2.T101; that history does not qualify this
-migration. The native Host build requires `infiniband/verbs.h`, ibv_extend 4.2
+operator and this migration were validated on CANN 9.2.T101; see
+[`VALIDATION.md`](VALIDATION.md) for the tested revision and cases.
+The native Host build requires `infiniband/verbs.h`, ibv_extend 4.2
 headers/runtime, the real Ascend driver HAL, and CANN runtime libraries.
 
 From the repository root:
 
 ```bash
-source /path/to/ascend-toolkit/set_env.sh
+source /usr/local/Ascend/ascend-toolkit/latest/set_env.sh
 cmake -S . -B build-ep32 -DDEEPEP_BUILD_UBX_DISPATCH_ONLY=ON \
   -DUBX_BUILD_HARDWARE_TESTS=ON -DCMAKE_BUILD_TYPE=Release \
   -DASCEND_DRIVER_PATH=/usr/local/Ascend/driver
@@ -64,11 +65,17 @@ building; the experiment servers cannot fetch GitHub dependencies. Use the same
 source revision, generated fixtures and toolchain on both servers. Check all
 16 devices on each server are available, and determine the actual per-device NIC
 mapping. Existing matching HCCL environment-qualification evidence may be reused.
+Qualify the NIC mapping with native NDA MR registration: PCI proximity alone did
+not identify usable NICs on the tested machines. Inspect each NIC's
+`/sys/class/infiniband/NIC/ports/1/gids` and `gid_attrs/types`; select a reachable
+RoCEv2 GID explicitly with `TILEXR_RDMA_GID_INDEX`. The two hosts can have different
+GID indices. Automatic selection can choose a link-local IPv6 address.
 
 On each server run, substituting the server index, physical device IDs, matching
 NIC names and a shared reachable coordinator address:
 
 ```bash
+export TILEXR_RDMA_GID_INDEX=LOCAL_REACHABLE_GID_INDEX
 python3 experiments/ubx_dispatch/tests/hardware/run_dispatch_node.py \
   --host-index 0 --local-ranks 16 --devices DEVICE_0 DEVICE_1 ... DEVICE_15 \
   --nics NIC_0 NIC_1 ... NIC_15 --coordinator COORDINATOR_IP --port 48200 \
@@ -81,6 +88,9 @@ uses 10 warmup iterations and 50 measured iterations, verifies every iteration
 against independent data/routing references, and checks payload and route queue
 completion after the batch. Repeat with BS64 and BS128. Keep all rank results;
 the same-stream round barrier is excluded from dispatch timing.
+The BS32/64/128 production variants passed all 60 rounds on all 32 ranks in the
+recorded hardware validation. Those correctness results do not establish latency
+or performance parity with the original build.
 
 The native entry points remain `ubxDispatchGetLayout`, `ubxDispatchCreate`,
 `ubxDispatchLaunch` and `ubxDispatchDestroy`, declared in
