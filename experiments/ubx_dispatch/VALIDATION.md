@@ -190,8 +190,8 @@ that over-aligned C++ objects are generally unsupported by the compiler.
 Temporary metadata/encoding probes were removed after diagnosis; the real
 two-peer communication test remains. The original clock-aligned performance
 numbers above describe commit `6863d3b`, not the new device-API implementation.
-The new implementation has correctness qualification; its synchronized
-performance has not been measured in this phase.
+The new implementation also has synchronized performance measurements in
+[the following section](#deepep-device-api-clock-aligned-performance).
 
 ### Final source qualification
 
@@ -215,3 +215,72 @@ of occupied devices/ports. Those attempts remain recorded as failures, not
 completed cases. The final successful run used the user's authorized NPU
 workload cleanup, confirmed idle devices and port ranges available on both
 hosts. It required no NPU reset or further operator changes.
+
+## DeepEP device API clock-aligned performance
+
+The same final device artifact at
+`b776d5d27f4fd394860e0aa2c8a238d2ae2b8fbe` was measured on the two 16-device
+Ascend950PR hosts with clock synchronization and `--profile-mode full`.
+`UBX_USE_DEEPEP_RDMA=ON` and `UBX_RDMA_CAPTURE_VIEW=OFF` were checked from the
+build configuration. The dispatch ELF SHA256 is
+`625048bddb6521ff1cf91bfb7c183ee00cf03b6c9c24988dfc6b331587f5778d`.
+The five Host/device artifact hashes match across the two machines. No operator
+or compiled dispatch artifact changed for these measurements.
+
+Each BS recalibrated the 16-rank local clocks and the two-host bridge in
+isolated processes, using clock diagnostics SDK
+`3c7195b5fc8bc1584fcb05f891bc32d07e359dff`. All local/bridge models were READY,
+reported 1 GHz, contained at least four samples and covered at least 20 seconds.
+The worker used those frozen models and `sleep_at` to target the same reference
+millisecond on every rank, with 1 ms between rounds. Calibration processes had
+exited before the dispatch workers launched.
+
+All 32 ranks verified all 10 warmup and 30 measured rounds for each BS, totaling
+3,840 verified rank-rounds. Each BS includes 53,760 measured AIV durations and
+32 last-round traces. The hardware checks also confirmed that all devices were
+idle after each case.
+
+The timing boundary is unchanged from the previous synchronized measurement:
+transform every AIV's start/end through the local and bridge models, then take
+the earliest start to the latest end across all 32 ranks in each round. It
+includes the kernel's final rendezvous and full instrumentation. Calibration,
+`sleep_at`, Host initialization, Flag audit and the external round barrier are
+excluded. Percentiles interpolate over the 30 measured rounds. All values below
+are microseconds.
+
+| Batch size | Global span mean | P50 | P95 | Min–max | Stddev | Mean rank entry spread | Maximum-rank CANN event mean |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 32 | 34.321 | 34.049 | 36.084 | 33.432–36.647 | 0.830 | 0.261 | 41.496 |
+| 64 | 44.992 | 44.834 | 46.395 | 43.692–47.604 | 0.772 | 0.644 | 52.784 |
+| 128 | 64.822 | 64.813 | 65.494 | 63.585–65.901 | 0.458 | 0.723 | 73.133 |
+
+Compared with the earlier native-device migration on these same hosts, using
+the same synchronized full-profile global-span definition:
+
+| Batch size | Previous mean (`6863d3b`) | New API mean (`b776d5d`) | Difference | Change |
+| --- | --- | --- | --- | --- |
+| 32 | 32.156 | 34.321 | +2.165 | +6.73% |
+| 64 | 41.525 | 44.992 | +3.467 | +8.35% |
+| 128 | 62.404 | 64.822 | +2.418 | +3.87% |
+
+These are measurements from separate runs with independently trained clock
+models. The difference does not isolate the cost of a particular API operation.
+Rank entry spread is relative to the clock models, not an independent bound on
+absolute clock error. CANN events include launch/retirement and are reported
+separately from the internal global span.
+
+Evidence is bound to Cross-Zone tasks `ep32-rdma-clock-bs32`,
+`ep32-rdma-clock-bs64` and `ep32-rdma-clock-bs128`, each iteration 1. Their result
+events are `green-160fd144aaef497893d420628c04c58d`,
+`green-9e2f12b017b54776868c03d0b3077877` and
+`green-82de75c15c8742ba8a0de015cfd2ef4a`, respectively. The pinned operational
+script commit is `1b6985d95ff0b22a895ecedcaba1e3d09a33e9e8`.
+Server output is under
+`/root/deepep-rdma-b776d5d27f4f/results/rdma-clock-full-bs{32,64,128}-01-host{0,1}`.
+
+All 96 traces and their clock/core metadata were copied to the original green
+computer, with archive and per-file SHA256 verification (300 data files).
+Collection evidence is task `ep32-rdma-clock-traces`, event
+`green-ec6e83d0557e45e4ad92d616b61843c9`, script commit
+`6e15f6d1d0e9be67f217dfd0dfd740708076a863`. The green-local directory is
+`D:\ChenBohao\02-TileXR\harness\plugins\cross-zone-development\.state\8e05b21d-d1d6-407d-b916-1902c06557d2\artifacts\ep32-rdma-clock-full-b776d5d`.

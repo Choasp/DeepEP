@@ -95,6 +95,8 @@ Both the initial native-device migration and the new DeepEP-device API have
 separate revision-bound BS32/64/128 qualification records. See
 [`VALIDATION.md`](VALIDATION.md#deepep-device-api-validation) for the new API
 results. Those correctness checks do not establish performance parity.
+The new API's synchronized full-profile measurements and comparison are in
+[the performance record](VALIDATION.md#deepep-device-api-clock-aligned-performance).
 Separate measurements with clock synchronization and full internal profiling are
 recorded in [`VALIDATION.md`](VALIDATION.md#clock-aligned-full-profiling), including
 the timing boundaries and observed rank entry alignment.
