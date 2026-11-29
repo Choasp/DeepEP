@@ -2,7 +2,8 @@
 find_library(UBX_SHMEM_LIBRARY shmem PATHS "${UBX_SHMEM_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
 set(DEEPEP_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/../../deep_ep/include")
 set(SHMEM_RDMA_FLAGS ${AIV_FLAGS}
-    "-I${DEEPEP_HEADERS}" "-I${UBX_SHMEM_ROOT}/include" "-I${UBX_SHMEM_ROOT}/include/device"
+    "-I${DEEPEP_HEADERS}" "-I${UBX_SHMEM_ROOT}/include" "-I${UBX_SHMEM_ROOT}/src"
+    "-I${UBX_SHMEM_ROOT}/src/device" "-I${UBX_SHMEM_ROOT}/src/device_simt"
     -DACLSHMEMI_RDMA_K_BACKEND_HNS_1825=1 -DACLSHMEMI_HNS_1825_PI_ON_CHIP=1 -DACLSHMEM_SOC_950=1)
 set(RDMA_PROBE "${CMAKE_CURRENT_BINARY_DIR}/deepep_rdma_probe")
 add_custom_command(OUTPUT "${RDMA_PROBE}.o"
