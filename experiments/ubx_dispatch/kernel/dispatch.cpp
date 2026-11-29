@@ -716,7 +716,7 @@ __aicore__ inline void PostRouteSend(const ubx::RouteSyncArgs& sync,uint32_t bs,
 #ifdef UBX_DEEPEP_RDMA
     send.context.Restore(reinterpret_cast<const __gm__ TileXRRDMADeviceView*>(send.qpView));
     TileXR::RdmaDeviceDetail::Sync<AscendC::HardEvent::V_MTE3>();
-    CopyRouteOut(view.localAddress+localOffset+ubx::RouteFlagOffset(bs),
+    CopyRouteOut(send.context.View().localAddress+localOffset+ubx::RouteFlagOffset(bs),
         epoch.Values().ReinterpretCast<uint8_t>(),ubx::kRouteFlagBytes);
     ubx::NoSenderProfile trace;
     ubx::DispatchRdmaIo<ubx::NoSenderProfile> io(send.context,w[512U],trace);

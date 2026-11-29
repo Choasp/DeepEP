@@ -9,7 +9,6 @@ option(UBX_RDMA_DEBUG "Enable RDMA caller validation in the AIV kernel" OFF)
 option(UBX_BUILD_HARDWARE_TESTS "Build the EP32 two-server hardware verifier" OFF)
 option(UBX_USE_DEEPEP_RDMA "Use DeepEP-owned device RDMA operations for EP32 dispatch" ON)
 option(UBX_RDMA_CAPTURE_VIEW "Capture pre-encoding MR fields for failed-run diagnostics" OFF)
-option(UBX_ASCEND_ADDR_TRANSFORM "Enable the CANN AICore address-transform compiler pass" ON)
 option(BUILD_TESTING "Build CPU contract and algorithm tests" OFF)
 set(UBX_SHMEM_ROOT "" CACHE PATH "Pinned HNS-1825 SHMEM SDK for DeepEP RDMA API hardware tests")
 if(UBX_BUILD_HARDWARE_TESTS AND NOT UBX_BUILD_ASCEND)
@@ -50,15 +49,11 @@ if(UBX_BUILD_ASCEND)
 
     # 仅编译EP32设备实现；设备符号统一，文件名保留部署入口ubx_dispatch_ep32.o。
     set(DISPATCH_KERNEL "${CMAKE_CURRENT_BINARY_DIR}/ubx_dispatch_ep32")
-    set(UBX_ADDR_TRANSFORM_FLAGS)
-    if(UBX_ASCEND_ADDR_TRANSFORM)
-        set(UBX_ADDR_TRANSFORM_FLAGS -mllvm -cce-aicore-addr-transform)
-    endif()
     add_custom_command(OUTPUT "${DISPATCH_KERNEL}.o"
         BYPRODUCTS "${DISPATCH_KERNEL}_rel.o"
         COMMAND "${BISHENG}" -O2 -xcce -std=gnu++17 --cce-aicore-only --cce-aicore-arch=dav-c310-vec
             -mllvm -cce-aicore-stack-size=0x8000 -mllvm -cce-aicore-function-stack-size=0x8000
-            -mllvm -cce-aicore-record-overflow=true ${UBX_ADDR_TRANSFORM_FLAGS}
+            -mllvm -cce-aicore-record-overflow=true -mllvm -cce-aicore-addr-transform
             -mllvm -cce-aicore-dcci-insert-for-scalar=false ${AIV_FLAGS}
             -c "${CMAKE_CURRENT_SOURCE_DIR}/kernel/dispatch.cpp" -o "${DISPATCH_KERNEL}_rel.o"
         COMMAND "${AICORE_LINKER}" -m aicorelinux -Ttext=0 "${DISPATCH_KERNEL}_rel.o"
