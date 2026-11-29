@@ -18,7 +18,8 @@ struct RdmaViewProbeResult {
     uint32_t completed, reserved;
     uint64_t padding[7];
     RdmaViewSnapshot snapshots[kRdmaViewSnapshots];
+    uint32_t wire[32];
 };
 static_assert(sizeof(RdmaViewSnapshot) == 64, "MR snapshot ABI");
-static_assert(sizeof(RdmaViewProbeResult) == 512, "MR probe result ABI");
+static_assert(sizeof(RdmaViewProbeResult) == 640, "MR probe result ABI");
 }  // namespace ubx

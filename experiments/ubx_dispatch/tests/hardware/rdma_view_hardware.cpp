@@ -36,6 +36,28 @@ bool Matches(const ubx::RdmaViewSnapshot& observed, uint32_t stage, const TileXR
            observed.local_key == source.localKey && observed.remote_key == source.remoteKey &&
            observed.qpn == source.queue.qpn && observed.state_address == source.queue.state;
 }
+bool MatchesWire(const ubx::RdmaViewProbeResult& observed, const TileXRRDMADeviceView& source)
+{
+    // The first remote hit in the deterministic routes is token 1; token 2
+    // also hits ranks 16..23, so the first packet contains those two tokens.
+    const auto word = [&](uint32_t index) {
+        const uint32_t value = observed.wire[index];
+        return (value >> 24) | ((value >> 8) & 0xff00U) | ((value << 8) & 0xff0000U) | (value << 24);
+    };
+    const auto address = [&](uint32_t index) { return (uint64_t(word(index)) << 32) | word(index + 1); };
+    const std::array<uint64_t, 4> offsets{{3584, 114816, 118816, 119808}};
+    const std::array<uint32_t, 4> lengths{{7168, 256, 64, 32}};
+    if (word(5) != 7520 || address(8) != source.remoteAddress + 131072 + 3776 || word(10) != source.remoteKey ||
+        word(11) != (source.localKey & 0xffffff00U))
+        return false;
+    for (uint32_t i = 0; i < 4; ++i) {
+        const uint32_t index = 12 + i * 4;
+        if (address(index) != source.localAddress + offsets[i] || word(index + 2) != lengths[i] ||
+            word(index + 3) != (source.localKey | (i == 3 ? 0x80000000U : 0U)))
+            return false;
+    }
+    return true;
+}
 
 int Run(uint32_t device, uint32_t mode, const char* path)
 {
@@ -43,7 +65,7 @@ int Run(uint32_t device, uint32_t mode, const char* path)
     Check(aclrtSetDevice(device), "set device");
     aclrtStream stream = nullptr;
     Check(aclrtCreateStream(&stream), "create stream");
-    void* storage = Allocate(16384);
+    void* storage = Allocate(1024 * 1024);
     void* viewMemory = Allocate(sizeof(TileXRRDMADeviceView));
     void* routeMemory = Allocate(32 * 8 * sizeof(uint32_t));
     void* output = Allocate(sizeof(ubx::RdmaViewProbeResult));
@@ -52,10 +74,10 @@ int Run(uint32_t device, uint32_t mode, const char* path)
     TileXRRDMADeviceView source{};
     source.version = TILEXR_RDMA_DEVICE_VERSION;
     source.structBytes = sizeof(source);
-    source.localAddress = base;
-    source.localBytes = 4096;
-    source.remoteAddress = base + 4096;
-    source.remoteBytes = 4096;
+    source.localAddress = base + 16384;
+    source.localBytes = 262144;
+    source.remoteAddress = base + 524288;
+    source.remoteBytes = 262144;
     source.localKey = 0x123400;
     source.remoteKey = 0x567800;
     auto& queue = source.queue;
@@ -118,7 +140,10 @@ int Run(uint32_t device, uint32_t mode, const char* path)
         if (i) std::cout << ',';
         std::cout << (match ? "true" : "false");
     }
-    std::cout << "]}" << std::endl;
+    const bool wireMatches = mode != 3 || MatchesWire(observed, source);
+    std::cout << ']';
+    if (mode == 3) std::cout << ",\"wire_matches\":" << (wireMatches ? "true" : "false");
+    std::cout << '}' << std::endl;
     // Failed-kernel evidence has already been emitted. Release this process's
     // resources through the normal runtime path; no physical-device reset.
     rtDevBinaryUnRegister(binary);
@@ -129,7 +154,7 @@ int Run(uint32_t device, uint32_t mode, const char* path)
     aclrtFree(storage);
     aclrtDestroyStream(stream);
     aclFinalize();
-    return kernelStatus || copyStatus || !matches ? 1 : 0;
+    return kernelStatus || copyStatus || !matches || !wireMatches ? 1 : 0;
 }
 }  // namespace
 
@@ -138,7 +163,7 @@ int main(int argc, char** argv)
     try {
         if (argc != 4) throw std::runtime_error("Usage: deepep_rdma_view_hardware DEVICE MODE ELF");
         const auto device = uint32_t(std::stoul(argv[1])), mode = uint32_t(std::stoul(argv[2]));
-        if (device > 15 || mode > 2) throw std::runtime_error("Invalid metadata probe device/mode");
+        if (device > 15 || mode > 3) throw std::runtime_error("Invalid metadata probe device/mode");
         return Run(device, mode, argv[3]);
     } catch (const std::exception& error) {
         std::cerr << error.what() << std::endl;

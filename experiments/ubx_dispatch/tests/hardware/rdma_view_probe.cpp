@@ -4,11 +4,13 @@
 #include "ubx/deepep_rdma.h"
 #include "ubx/rdma_view_probe.h"
 #include "ubx/vector_sender_plan.h"
+#include "ubx/compact_wqe.h"
 
 namespace {
 constexpr uint32_t kMaskOffset = ubx::kFullRouteBytes;
 constexpr uint32_t kRecordsOffset = kMaskOffset + ubx::kVectorPlanBytes;
 constexpr uint32_t kContextOffset = kRecordsOffset + ubx::kMaxTasks * sizeof(ubx::SendTask) + 512;
+constexpr uint32_t kWireOffset = kContextOffset + 1024;
 
 __aicore__ inline void FinishSnapshot(__gm__ ubx::RdmaViewProbeResult* output, uint32_t stage)
 {
@@ -88,10 +90,11 @@ extern "C" __global__ __aicore__ void deepep_rdma_view_probe(__gm__ ubx::RdmaVie
                              AscendC::DataCopyExtParams{1, 32 * ubx::kTopK * 4, 0, 0, 0},
                              AscendC::DataCopyPadExtParams<uint32_t>{false, 0, 0, 0});
         deep_ep::rdma::detail::sync<AscendC::HardEvent::MTE2_V>();
-        ubx::CompareRouteMasks(32, 16, 4, workspace.ReinterpretCast<uint32_t>(), workspace[kMaskOffset]);
+        ubx::CompareRouteMasks(32, 16, args->mode == 3 ? 8 : 4, workspace.ReinterpretCast<uint32_t>(),
+                               workspace[kMaskOffset]);
     }
     uint32_t count = 0;
-    if (args->mode == 2)
+    if (args->mode >= 2)
         ubx::PackFullMasks(32, workspace[kMaskOffset], workspace[kRecordsOffset].ReinterpretCast<uint32_t>(), count);
 
     ubx::DispatchRdmaContext context(workspace[kContextOffset]);
@@ -104,6 +107,22 @@ extern "C" __global__ __aicore__ void deepep_rdma_view_probe(__gm__ ubx::RdmaVie
     SnapshotView(output, 4, context.View());
     SnapshotQueue(output, 5, context.Queue());
     context.FinishRestore();
+    if (args->mode == 3) {
+        // The failing full-kernel PC maps to this same value-copy constructor.
+        // Encoding writes UB only; this probe never publishes or rings a NIC.
+        auto config = ubx::SenderConfig{0, 32, {0, 114688, 118784, 119808, 0, 131072}};
+        const auto records = workspace[kRecordsOffset].ReinterpretCast<uint32_t>();
+        const auto owned = ubx::OwnedTasks(count, 0);
+        ubx::CompactWqeBatch batch(config, records, owned, workspace[kWireOffset]);
+        TileXR::RdmaWire::NullTaskTrace trace;
+        uint32_t unusedIo = 0;
+        batch.Encode(unusedIo, context.View(), 0, 0, trace);
+        AscendC::GlobalTensor<uint8_t> target;
+        target.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(output->wire), 128);
+        AscendC::DataCopyPad(target, workspace[kWireOffset + TileXR::RdmaWire::kPipelineWqeOffset],
+                             AscendC::DataCopyExtParams{1, 128, 0, 0, 0});
+        deep_ep::rdma::detail::sync<AscendC::HardEvent::MTE3_S>();
+    }
     SnapshotView(output, 6, context.View());
     context.Save();
 }
