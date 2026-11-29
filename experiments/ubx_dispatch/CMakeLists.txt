@@ -8,6 +8,7 @@ option(UBX_BUILD_ASCEND "Build Ascend950 kernels and the direct-launch Host libr
 option(UBX_RDMA_DEBUG "Enable RDMA caller validation in the AIV kernel" OFF)
 option(UBX_BUILD_HARDWARE_TESTS "Build the EP32 two-server hardware verifier" OFF)
 option(BUILD_TESTING "Build CPU contract and algorithm tests" OFF)
+set(UBX_SHMEM_ROOT "" CACHE PATH "Pinned HNS-1825 SHMEM SDK for DeepEP RDMA API hardware tests")
 if(UBX_BUILD_HARDWARE_TESTS AND NOT UBX_BUILD_ASCEND)
     message(FATAL_ERROR "Hardware tests require UBX_BUILD_ASCEND=ON")
 endif()
@@ -56,6 +57,9 @@ if(UBX_BUILD_ASCEND)
     add_custom_target(ubx_dispatch_barrier_kernel ALL DEPENDS "${BARRIER_KERNEL}.o")
 
     find_library(CANN_ACL ascendcl PATHS "${CANN}/lib64" "${PLATFORM}/lib64" NO_DEFAULT_PATH REQUIRED)
+    if(UBX_SHMEM_ROOT)
+        include(cmake/ShmemRdma.cmake)
+    endif()
     include(cmake/NativeTransport.cmake)
     add_library(ubx_dispatch_host SHARED host/local_sender_launcher.cpp host/round_barrier.cpp)
     target_include_directories(ubx_dispatch_host PRIVATE ${UBX_INCLUDES} ${CANN_INCLUDES})
@@ -83,6 +87,10 @@ if(UBX_BUILD_ASCEND)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(test_shmem_rdma tests/test_shmem_rdma.cpp)
+    target_include_directories(test_shmem_rdma PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../deep_ep/include")
+    target_compile_options(test_shmem_rdma PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+    add_test(NAME test_shmem_rdma COMMAND test_shmem_rdma)
     set(EP32_NATIVE_COMM "${CMAKE_CURRENT_SOURCE_DIR}/third_party/TileXR/runtime/src/comm")
     add_executable(test_native_transport tests/test_native_transport.cpp host/transport.cpp
         "${EP32_NATIVE_COMM}/rdma/tilexr_rdma_transport.cpp"
