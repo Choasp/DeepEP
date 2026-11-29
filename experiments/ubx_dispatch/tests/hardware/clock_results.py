@@ -110,7 +110,7 @@ def analyze(collection, revision, bs, hosts):
             assert [c["core"] for c in row["cores"]] == list(range(56))
             assert all(
                 row["clock_local_deadline"] <= c["start"] < c["end"]
-                and (r < 10 or c["start"] - row["clock_local_deadline"] < 250000)
+                and c["start"] - row["clock_local_deadline"] < 250000
                 for c in row["cores"]
             )
             route_hashes.add(row["route_sha256"])
@@ -142,7 +142,7 @@ def analyze(collection, revision, bs, hosts):
         assert len(row) == 32 and len({x[1] for x in row}) == 1, "ranks selected different millisecond targets"
         target = row[0][1]
         starts = [float((x[2] - target) / 1000) for x in row]
-        assert min(starts) >= 0 and (r < 10 or max(starts) < 250)
+        assert min(starts) >= 0 and max(starts) < 250
         spread = max(starts) - min(starts)
         gap = statistics.mean(starts[16:]) - statistics.mean(starts[:16])
         alignments.append(

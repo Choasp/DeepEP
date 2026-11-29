@@ -862,18 +862,18 @@ int main(int argc, char** argv)
                                         [](const ubx::SenderProfileRecord& a, const ubx::SenderProfileRecord& b) {
                                             return a.start < b.start;
                                         });
-                require(std::all_of(profiles.begin(), profiles.end(),
-                                    [&](const ubx::SenderProfileRecord& p) {
-                                        // Cold kernel loading may delay warmup entry. Only
-                                        // measured rounds must meet the 250us launch window.
-                                        return p.start >= clockDeadlines[r] &&
-                                               (r < warmup || p.start - clockDeadlines[r] < tickHz / 4000);
-                                    }),
-                        "Dispatch missed shared target by 250us or started before deadline: round=" +
-                            std::to_string(r) + " min_lag_cycles=" +
-                            std::to_string(int64_t(entryRange.first->start) - int64_t(clockDeadlines[r])) +
-                            " max_lag_cycles=" +
-                            std::to_string(int64_t(entryRange.second->start) - int64_t(clockDeadlines[r])));
+                require(
+                    std::all_of(profiles.begin(), profiles.end(),
+                                [&](const ubx::SenderProfileRecord& p) {
+                                    return p.start >= clockDeadlines[r] && p.start - clockDeadlines[r] < tickHz / 4000;
+                                }),
+                    "Dispatch missed shared target by 250us or started before deadline: round=" + std::to_string(r) +
+                        " min_lag_cycles=" +
+                        std::to_string(int64_t(entryRange.first->start) - int64_t(clockDeadlines[r])) +
+                        " max_lag_cycles=" +
+                        std::to_string(int64_t(entryRange.second->start) - int64_t(clockDeadlines[r])) + " first_end=" +
+                        std::to_string(profiles[0].end) + " first_active=" + std::to_string(profiles[0].active) +
+                        " first_events=" + std::to_string(profiles[0].eventCount));
                 json << ",\"clock_target\":" << clockTargets[r] << ",\"clock_local_deadline\":" << clockDeadlines[r];
             }
             json << ",\"node\":" << node << ",\"rank\":" << rank << ",\"bs\":" << bs << ",\"seed\":" << seed

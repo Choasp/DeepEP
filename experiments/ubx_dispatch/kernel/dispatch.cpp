@@ -415,8 +415,16 @@ struct DeviceSenderProfile {
 __aicore__ inline void SaveProfile(uint64_t address, const ubx::SenderProfileRecord& record,
     const AscendC::LocalTensor<uint8_t>& workspace) {
     const auto words = workspace.ReinterpretCast<uint64_t>();
-    const auto* source = reinterpret_cast<const uint64_t*>(&record);
-    for (uint32_t i = 0U; i < sizeof(record) / 8U; ++i) { words.SetValue(i, source[i]); }
+    // Read each live Scalar field through its declared type. Walking the whole
+    // object through uint64_t* crosses separate members and arrays.
+    words.SetValue(0U,record.start);words.SetValue(1U,record.end);
+    words.SetValue(2U,record.status);words.SetValue(3U,record.active);
+    for(uint32_t i=0U;i<ubx::ProfileStageCount;++i)
+        words.SetValue(uint32_t(offsetof(ubx::SenderProfileRecord,ticks)/8U)+i,record.ticks[i]);
+    for(uint32_t i=0U;i<ubx::ProfilePointCount;++i)
+        words.SetValue(uint32_t(offsetof(ubx::SenderProfileRecord,points)/8U)+i,record.points[i]);
+    words.SetValue(offsetof(ubx::SenderProfileRecord,eventCount)/8U,record.eventCount);
+    words.SetValue(offsetof(ubx::SenderProfileRecord,eventDropped)/8U,record.eventDropped);
     WriteGm(address, workspace, sizeof(record));
 }
 }
