@@ -3,6 +3,7 @@
 // Wire layout follows CANN SHMEM b41a8fa and TileXR 0797410 (see the experiment's attribution).
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 #if defined(__CCE_AICORE__) || defined(__CCE__) || defined(__NPU_ARCH__)
@@ -38,7 +39,9 @@ struct Queue {
     uint32_t mtu_shift, cos, pi_on_chip, gid_index;
 };
 
-struct alignas(64) QueueState {
+// bind_queue requires a 64-byte-aligned persistent GM address. The Scalar
+// snapshot uses natural alignment without aligning its entire caller frame.
+struct QueueState {
     uint32_t sq_head = 0;
     uint32_t sq_completed = 0;
     uint32_t wr_head = 0;
@@ -56,6 +59,7 @@ struct Pending {
     uint32_t wr_end;
 };
 static_assert(sizeof(QueueState) == 64, "Persistent RDMA state ABI");
+static_assert(offsetof(QueueState, reserved) == 32, "Persistent RDMA state counters ABI");
 static_assert(sizeof(Pending) == 8, "Pending completion boundary ABI");
 
 DEEPEP_RDMA_INLINE uint32_t be32(uint32_t value)
