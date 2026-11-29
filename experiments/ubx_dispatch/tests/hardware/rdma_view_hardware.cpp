@@ -4,6 +4,7 @@
 #include "tilexr_rdma_device_types.h"
 #include <acl/acl.h>
 #include <runtime/rt.h>
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <fstream>
@@ -59,16 +60,17 @@ bool MatchesWire(const ubx::RdmaViewProbeResult& observed, const TileXRRDMADevic
     return true;
 }
 
-int Run(uint32_t device, uint32_t mode, const char* path)
+int Run(uint32_t device, uint32_t mode, const char* path, uint32_t cores)
 {
     Check(aclInit(nullptr), "aclInit");
     Check(aclrtSetDevice(device), "set device");
     aclrtStream stream = nullptr;
     Check(aclrtCreateStream(&stream), "create stream");
     void* storage = Allocate(1024 * 1024);
-    void* viewMemory = Allocate(sizeof(TileXRRDMADeviceView));
+    void* viewMemory = Allocate(cores * sizeof(TileXRRDMADeviceView));
+    void* queueMemory = Allocate(cores * 4096);
     void* routeMemory = Allocate(32 * 8 * sizeof(uint32_t));
-    void* output = Allocate(sizeof(ubx::RdmaViewProbeResult));
+    void* output = Allocate(cores * sizeof(ubx::RdmaViewProbeResult));
     void* arguments = Allocate(sizeof(ubx::RdmaViewProbeArgs));
     const uint64_t base = Address(storage);
     TileXRRDMADeviceView source{};
@@ -81,29 +83,35 @@ int Run(uint32_t device, uint32_t mode, const char* path)
     source.localKey = 0x123400;
     source.remoteKey = 0x567800;
     auto& queue = source.queue;
-    queue.sq = base + 8192;
-    queue.cq = base + 8704;
-    queue.state = base + 10240;
-    queue.pendingBatches = base + 10304;
-    queue.sqDbr = base + 11264;
-    queue.cqDbr = base + 11328;
-    queue.doorbell = base + 11456;
     queue.doorbellBytes = 2048;
     queue.sqDepth = queue.cqDepth = 8;
     queue.sqEntryBytes = queue.cqEntryBytes = 64;
-    queue.qpn = 37;
     queue.maxSendSge = 4;
     queue.maxSendWr = 7;
     queue.pendingCapacity = 8;
     queue.queueAbi = TILEXR_RDMA_QUEUE_ABI_UBNIC_V2;
     queue.dbMode = TILEXR_RDMA_DB_HARD;
-    queue.sqDbValue = uint64_t(queue.qpn) | (1ULL << 20) | (21ULL << 27) | (4ULL << 50) | (1ULL << 53);
+    std::vector<TileXRRDMADeviceView> sources(cores, source);
+    for (uint32_t core = 0; core < cores; ++core) {
+        auto& q = sources[core].queue;
+        const uint64_t address = Address(queueMemory) + uint64_t(core) * 4096;
+        q.sq = address;
+        q.cq = address + 512;
+        q.state = address + 1024;
+        q.pendingBatches = address + 1088;
+        q.sqDbr = address + 1152;
+        q.cqDbr = address + 1216;
+        q.doorbell = address + 2048;
+        q.qpn = 37 + core;
+        q.sqDbValue = uint64_t(q.qpn) | (1ULL << 20) | (21ULL << 27) | (4ULL << 50) | (1ULL << 53);
+    }
     std::array<uint32_t, 32 * 8> routes{};
     for (size_t i = 0; i < routes.size(); ++i) routes[i] = uint32_t((i * 13) % 384);
-    Check(aclrtMemcpy(viewMemory, sizeof(source), &source, sizeof(source), ACL_MEMCPY_HOST_TO_DEVICE), "copy view");
+    const size_t viewBytes = sources.size() * sizeof(source);
+    Check(aclrtMemcpy(viewMemory, viewBytes, sources.data(), viewBytes, ACL_MEMCPY_HOST_TO_DEVICE), "copy views");
     Check(aclrtMemcpy(routeMemory, sizeof(routes), routes.data(), sizeof(routes), ACL_MEMCPY_HOST_TO_DEVICE),
           "copy routes");
-    ubx::RdmaViewProbeArgs args{Address(viewMemory), Address(routeMemory), Address(output), mode, 0};
+    ubx::RdmaViewProbeArgs args{Address(viewMemory), Address(routeMemory), Address(output), mode, cores};
     Check(aclrtMemcpy(arguments, sizeof(args), &args, sizeof(args), ACL_MEMCPY_HOST_TO_DEVICE), "copy arguments");
 
     std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -126,21 +134,41 @@ int Run(uint32_t device, uint32_t mode, const char* path)
     runtimeArgs.args = &argumentAddress;
     runtimeArgs.argsSize = sizeof(argumentAddress);
     rtTaskCfgInfo_t task{};
-    Check(rtKernelLaunchWithFlagV2(&signature, 1, &runtimeArgs, nullptr, stream, 0, &task), "launch metadata probe");
+    Check(rtKernelLaunchWithFlagV2(&signature, cores, &runtimeArgs, nullptr, stream, 0, &task),
+          "launch metadata probe");
     const int kernelStatus = aclrtSynchronizeStreamWithTimeout(stream, 30000);
-    ubx::RdmaViewProbeResult observed{};
-    const int copyStatus =
-        aclrtMemcpy(&observed, sizeof(observed), output, sizeof(observed), ACL_MEMCPY_DEVICE_TO_HOST);
-    std::cout << "{\"metadata_only\":true,\"mode\":" << mode << ",\"kernel_status\":" << kernelStatus
-              << ",\"copy_status\":" << copyStatus << ",\"completed\":" << observed.completed << ",\"matches\":[";
-    bool matches = observed.completed == ubx::kRdmaViewSnapshots;
-    for (uint32_t i = 0; i < ubx::kRdmaViewSnapshots; ++i) {
-        const bool match = !copyStatus && Matches(observed.snapshots[i], i, source);
-        matches = matches && match;
-        if (i) std::cout << ',';
-        std::cout << (match ? "true" : "false");
+    std::vector<ubx::RdmaViewProbeResult> observed(cores);
+    const size_t outputBytes = observed.size() * sizeof(observed[0]);
+    const int copyStatus = aclrtMemcpy(observed.data(), outputBytes, output, outputBytes, ACL_MEMCPY_DEVICE_TO_HOST);
+    std::array<bool, ubx::kRdmaViewSnapshots> stages;
+    stages.fill(true);
+    uint32_t completed = ubx::kRdmaViewSnapshots, badCores = 0;
+    int firstBad = -1;
+    bool wireMatches = true;
+    for (uint32_t core = 0; core < cores; ++core) {
+        const auto& record = observed[core];
+        completed = std::min(completed, record.completed);
+        bool coreMatches = !copyStatus && record.completed == ubx::kRdmaViewSnapshots;
+        for (uint32_t i = 0; i < ubx::kRdmaViewSnapshots; ++i) {
+            const bool match = !copyStatus && Matches(record.snapshots[i], i, sources[core]);
+            stages[i] = stages[i] && match;
+            coreMatches = coreMatches && match;
+        }
+        const bool wire = mode != 3 || MatchesWire(record, sources[core]);
+        wireMatches = wireMatches && wire;
+        if (!coreMatches || !wire) {
+            ++badCores;
+            if (firstBad < 0) firstBad = int(core);
+        }
     }
-    const bool wireMatches = mode != 3 || MatchesWire(observed, source);
+    std::cout << "{\"metadata_only\":true,\"mode\":" << mode << ",\"cores\":" << cores
+              << ",\"kernel_status\":" << kernelStatus << ",\"copy_status\":" << copyStatus
+              << ",\"completed\":" << completed << ",\"bad_cores\":" << badCores << ",\"first_bad_core\":" << firstBad
+              << ",\"matches\":[";
+    for (uint32_t i = 0; i < ubx::kRdmaViewSnapshots; ++i) {
+        if (i) std::cout << ',';
+        std::cout << (stages[i] ? "true" : "false");
+    }
     std::cout << ']';
     if (mode == 3) std::cout << ",\"wire_matches\":" << (wireMatches ? "true" : "false");
     std::cout << '}' << std::endl;
@@ -151,20 +179,24 @@ int Run(uint32_t device, uint32_t mode, const char* path)
     aclrtFree(output);
     aclrtFree(routeMemory);
     aclrtFree(viewMemory);
+    aclrtFree(queueMemory);
     aclrtFree(storage);
     aclrtDestroyStream(stream);
     aclFinalize();
-    return kernelStatus || copyStatus || !matches || !wireMatches ? 1 : 0;
+    return kernelStatus || copyStatus || badCores || !wireMatches ? 1 : 0;
 }
 }  // namespace
 
 int main(int argc, char** argv)
 {
     try {
-        if (argc != 4) throw std::runtime_error("Usage: deepep_rdma_view_hardware DEVICE MODE ELF");
+        if (argc != 4 && argc != 5)
+            throw std::runtime_error("Usage: deepep_rdma_view_hardware DEVICE MODE ELF [CORES]");
         const auto device = uint32_t(std::stoul(argv[1])), mode = uint32_t(std::stoul(argv[2]));
-        if (device > 15 || mode > 3) throw std::runtime_error("Invalid metadata probe device/mode");
-        return Run(device, mode, argv[3]);
+        const auto cores = argc == 5 ? uint32_t(std::stoul(argv[4])) : 1U;
+        if (device > 15 || mode > 3 || !cores || cores > 56)
+            throw std::runtime_error("Invalid metadata probe device/mode/cores");
+        return Run(device, mode, argv[3], cores);
     } catch (const std::exception& error) {
         std::cerr << error.what() << std::endl;
         return 1;

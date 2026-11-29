@@ -71,12 +71,14 @@ __aicore__ inline void SnapshotQueue(__gm__ ubx::RdmaViewProbeResult* output, ui
 
 extern "C" __global__ __aicore__ void deepep_rdma_view_probe(__gm__ ubx::RdmaViewProbeArgs* args)
 {
+    const uint32_t core = AscendC::GetBlockIdx();
+    if (core >= args->cores) return;
     AscendC::TPipe pipe;
     AscendC::TBuf<AscendC::TPosition::VECCALC> buffer;
     pipe.InitBuffer(buffer, 192 * 1024);
     const auto workspace = buffer.Get<uint8_t>();
-    auto* output = reinterpret_cast<__gm__ ubx::RdmaViewProbeResult*>(args->result);
-    const uint64_t sourceAddress = args->view;
+    auto* output = reinterpret_cast<__gm__ ubx::RdmaViewProbeResult*>(args->result) + core;
+    const uint64_t sourceAddress = args->view + uint64_t(core) * sizeof(TileXRRDMADeviceView);
     const auto* source = reinterpret_cast<const __gm__ TileXRRDMADeviceView*>(sourceAddress);
     SnapshotRaw(output, sourceAddress);
     const auto loaded = TileXR::RdmaDeviceDetail::LoadView(source);

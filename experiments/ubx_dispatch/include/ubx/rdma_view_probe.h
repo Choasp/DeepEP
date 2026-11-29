@@ -5,7 +5,7 @@
 namespace ubx {
 struct RdmaViewProbeArgs {
     uint64_t view, routes, result;
-    uint32_t mode, reserved;
+    uint32_t mode, cores;
 };
 struct RdmaViewSnapshot {
     uint64_t local_address, local_bytes, remote_address, remote_bytes;

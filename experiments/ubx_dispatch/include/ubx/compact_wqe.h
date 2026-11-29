@@ -125,12 +125,7 @@ private:
         trace.Mark(uint32_t(Event::BatchSummary),owned_.count,tokens,blocks);
     }
     static_assert(kMaxOwnedTasks<=64U && kPayloadSqBlocks==2U,"register WQE layout");
-#ifdef UBX_DEEPEP_RDMA
-    // The caller keeps config alive and unchanged until synchronous Post returns.
-    const SenderConfig& config_;
-#else
     SenderConfig config_;
-#endif
     AscendC::LocalTensor<uint32_t> records_;
     TaskRange owned_;
     AscendC::LocalTensor<uint8_t> scratch_;
