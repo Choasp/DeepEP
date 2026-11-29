@@ -79,8 +79,63 @@ commit `5cf951b878b349e99079a1532bcbbab9f8ee99ea`. Server result directories are
 | ubx_dispatch_ep32.o | `b87fd3bb847ba93455e4c381c808607b818763ee9947b5ff929bfc8837ddc1c9` |
 | ubx_dispatch_round_barrier.o | `f11f34cdb9a649bd23ab0b42a569527766e2628a1cf374541ede6f1f62c0223e` |
 
-Latency and performance parity have not been qualified: these correctness runs
-used the supplied 1 GHz tick conversion without a fresh clock calibration or a
-same-host comparison against the original TileXR build. Profiling variants were
-compiled but not executed. DeepEP tensor/handle output adaptation and combine
-remain outside this migration phase.
+## Clock-aligned full profiling
+
+The same implementation commit was measured with `--profile-mode full`, 10
+warmup rounds and 30 measured rounds per batch size. All 32 ranks verified all
+40 rounds for BS32, BS64 and BS128: 3,840 verified rank-rounds in total. Each case
+contains 53,760 measured AIV durations (32 ranks × 56 AIVs × 30 rounds) and 32
+last-round traces. All requested cases passed; post-run device occupancy checks
+also passed.
+
+Clock synchronization used the original standalone calibration tools from
+operator `8d22660` and the isolated TileXR diagnostics SDK at
+`3c7195b5fc8bc1584fcb05f891bc32d07e359dff`. Those processes train each host's
+16-rank MTE clock models and a two-host RDMA bridge model, then exit. The dispatch
+worker continues to load the migrated transport, not the diagnostics runtime.
+Each model was READY, had a training span of at least 20 seconds and at least
+four samples, and reported 1 GHz. The worker uses those frozen models and
+`sleep_at` to target the same reference-clock millisecond on every rank; measured
+round targets are 1 ms apart. Output verification and trace validation remain on.
+
+The global span below transforms the earliest AIV start and latest AIV end on
+each rank through its local and bridge models, then subtracts the earliest start
+from the latest end across all 32 ranks. AIV durations include the kernel's final
+rendezvous. Calibration, `sleep_at`, Host setup, Flag audit and the external round
+barrier are excluded. Values are microseconds; percentiles use linear
+interpolation over the 30 measured rounds.
+
+| Batch size | Global span mean | Global span P95 | Global span min–max | Global span stddev | Maximum AIV duration per round, mean |
+| --- | --- | --- | --- | --- | --- |
+| 32 | 32.156 | 33.078 | 31.387–33.153 | 0.430 | 31.780 |
+| 64 | 41.525 | 42.812 | 40.640–43.073 | 0.629 | 41.138 |
+| 128 | 62.404 | 65.681 | 60.692–67.687 | 1.583 | 61.871 |
+
+Rank entry spread means the difference between the earliest and latest rank's
+first AIV start in a round, after clock correction. It is model-relative evidence
+of entry alignment, not an independent bound on absolute clock error.
+
+| Batch size | Rank entry spread mean | Rank entry spread maximum | Maximum CANN event duration per round, mean |
+| --- | --- | --- | --- |
+| 32 | 0.242 | 0.299 | 39.924 |
+| 64 | 0.392 | 0.717 | 49.623 |
+| 128 | 0.531 | 0.702 | 70.240 |
+
+The CANN event interval includes launch/retirement around the kernel, so it is a
+different measurement from the internal AIV interval. The earlier unsynchronized
+production runs had per-round maximum-rank event means of 41.553, 48.500 and
+69.362 us for BS32/64/128. Comparing those numbers directly with the synchronized
+internal spans would mix both instrumentation and timing boundaries; it does not
+establish a speedup or profiling overhead.
+
+Evidence is bound to Cross-Zone task `ep32-clock-performance`, iteration 1, event
+`green-20f93ba28a7e4e97b6fdba4e3bbca566`, operational-script commit
+`882a9af715eab14c3427d0e48d25d8d7c9b458e2`. Per-rank records, frozen models,
+traces and compact host measurements remain in
+`results/clock-full-bs{32,64,128}-01-host{0,1}` under the isolated migration root.
+No operator source or compiled dispatch artifact was changed for these runs.
+
+The original TileXR operator and runtime have also compiled on both hosts, but
+have not been benchmarked there; performance parity remains unmeasured. The
+`core-total` profiling variant was compiled but not executed. DeepEP tensor/handle
+output adaptation and combine remain outside this migration phase.

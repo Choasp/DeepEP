@@ -91,6 +91,9 @@ the same-stream round barrier is excluded from dispatch timing.
 The BS32/64/128 production variants passed all 60 rounds on all 32 ranks in the
 recorded hardware validation. Those correctness results do not establish latency
 or performance parity with the original build.
+Separate measurements with clock synchronization and full internal profiling are
+recorded in [`VALIDATION.md`](VALIDATION.md#clock-aligned-full-profiling), including
+the timing boundaries and observed rank entry alignment.
 
 The native entry points remain `ubxDispatchGetLayout`, `ubxDispatchCreate`,
 `ubxDispatchLaunch` and `ubxDispatchDestroy`, declared in
