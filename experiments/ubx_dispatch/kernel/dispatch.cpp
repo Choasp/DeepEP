@@ -207,16 +207,21 @@ __aicore__ inline uint32_t Send(const ubx::SenderLaunchArgs& args, uint32_t core
     const uint32_t group = core / ubx::kPayloadGroupSenders;
     ubx::CompareRouteMasks(config.bs, destination + group * ubx::kPayloadGroupRanks, ubx::kPayloadGroupRanks,
         workspace.ReinterpretCast<uint32_t>(), workspace[kMaskOffset]);
-    // Compare已下发Vector指令；标量加载view并下发64 B state读取，与独立的路由规划重叠。
-    // route/规划工作区与context不重叠；不提前等待MTE2，也不使用其他核或线程。
+    const auto records = workspace[kTaskOffset].ReinterpretCast<uint32_t>();
+    uint32_t taskCount = 0U;
+#ifdef UBX_DEEPEP_RDMA
+    // 新context在Vector规划完成后恢复，资源描述不跨越规划窗口。
+    ubx::PackFullMasks(config.bs, workspace[kMaskOffset], records, taskCount);
+#endif
+    // Native后端在规划期预取；route/规划工作区与context不重叠。
     const auto* view=reinterpret_cast<const __gm__ TileXRRDMADeviceView*>(args.qpViews)+core;
     DispatchRdmaContext context(workspace[contextOffset]);
     trace.Mark(ubx::profile::QpPrefetchBegin);
     context.BeginRestore(view);
     trace.Mark(ubx::profile::QpPrefetchEnd);
-    const auto records = workspace[kTaskOffset].ReinterpretCast<uint32_t>();
-    uint32_t taskCount = 0U;
+#ifndef UBX_DEEPEP_RDMA
     ubx::PackFullMasks(config.bs, workspace[kMaskOffset], records, taskCount);
+#endif
     // 空任务也先收完state读取，避免退出后MTE2仍写context UB。
     trace.Mark(ubx::profile::QpRestoreFinishBegin);
     context.FinishRestore();
