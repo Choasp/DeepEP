@@ -53,6 +53,10 @@ public:
     {
         if (!count) return 0;
         auto& q = context_.Queue();
+#ifdef UBX_RDMA_CAPTURE_VIEW
+        q.state.reserved[2] = view.localAddress;
+        q.state.reserved[3] = (uint64_t(view.localKey) << 32) | view.remoteKey;
+#endif
         batch.Encode(*this, view, q.state.sq_head, q.state.wr_head, trace);
         context_.Check(deep_ep::rdma::post_send_batch(q.queue, q.state, *this,
                                                     TileXR::RdmaWire::kPipelineWqeOffset, count, blocks));

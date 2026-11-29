@@ -70,6 +70,11 @@ void WriteQueueWire(std::ostream& out, const TileXRRDMADeviceView& view, const T
 {
     std::array<uint32_t, 16> cqe{};
     std::array<uint32_t, 64> sq{};
+#ifdef UBX_RDMA_CAPTURE_VIEW
+    deep_ep::rdma::QueueState captured{};
+    const int captureCopy = aclrtMemcpy(&captured, sizeof(captured), reinterpret_cast<void*>(view.queue.state),
+                                        sizeof(captured), ACL_MEMCPY_DEVICE_TO_HOST);
+#endif
     const auto& queue = view.queue;
     const uint64_t cqSlot = state.cqConsumer & (queue.cqDepth - 1U);
     const uint64_t sqSlot = state.completed & (queue.sqDepth - 1U);
@@ -99,7 +104,13 @@ void WriteQueueWire(std::ostream& out, const TileXRRDMADeviceView& view, const T
             if (i) out << ',';
             out << sq[i];
         }
-    out << "]}";
+    out << ']';
+#ifdef UBX_RDMA_CAPTURE_VIEW
+    out << ",\"capture_copy_error\":" << captureCopy;
+    if (!captureCopy)
+        out << ",\"loaded_local\":" << captured.reserved[2] << ",\"loaded_keys\":" << captured.reserved[3];
+#endif
+    out << '}';
 }
 #endif
 void Transport(bool memory, const std::string& bootstrap, const char* nic)
