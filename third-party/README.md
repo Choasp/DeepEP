@@ -65,3 +65,10 @@ SDK 提供方声明源码版本，`scripts/record_shmem_sdk.py` 校验固定头�
 - [tests/legacy/test_intranode.py](https://github.com/deepseek-ai/DeepEP/blob/a56d6156febcd9976e55adc85b5155bfac9f28f8/tests/legacy/test_intranode.py)：V1 layout、dispatch/combine 和 handle 复用。
 
 独立参考与测试辅助位于 `tests/utils/` 等目录，包含人工算例、故障注入和边界场景。这些测试不复制上游设备 collective、内部 metadata 或计时实现；参考矩阵也不是当前设备支持表。
+
+## EP32 native dispatch
+
+The optional standalone experiment carries selected pinned TileXR sources and
+device headers. Exact revisions, source paths, hashes and file-level license
+terms are documented in [the experiment notice](../experiments/ubx_dispatch/third_party/TileXR/NOTICE.md).
+It builds its transport locally without linking an external TileXR installation.

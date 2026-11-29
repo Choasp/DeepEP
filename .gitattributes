@@ -10,3 +10,5 @@
 *.whl binary
 # Preserve upstream whitespace in the hashed CATLASS/TLA header snapshot.
 csrc/direct/vendor/** whitespace=-blank-at-eol
+# Preserve whitespace in the hashed EP32 device/runtime snapshot.
+experiments/ubx_dispatch/third_party/** whitespace=-blank-at-eol

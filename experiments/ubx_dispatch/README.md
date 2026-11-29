@@ -1,0 +1,107 @@
+# EP32 native dispatch
+
+This experiment runs the migrated UBX dispatch through a direct C Host interface.
+It preserves EP32 (two servers, 16 NPUs each), 384 experts, TopK=8, BS32/64/128,
+56 AIV roles, the two payload landing groups and replicate4 route exchange.
+It builds its native verbs/ibv_extend transport in this repository and requires
+neither a preinstalled TileXR library nor Torch/SHMEM for the standalone build.
+`ElasticBuffer`, `EPHandle` and combine integration are outside this phase.
+
+Input fields remain separate registered GM arrays: 3584 bytes of hidden per token,
+128 bytes of scales (112 valid bytes plus 16 zero bytes), and eight FP32 weights.
+Output is a dense sequence of 4096-byte records ordered by local expert, source
+rank, source token and TopK slot. Each record retains hidden/scales/all eight
+weights and appends expertId/sourceRank/sourceToken/TopK slot at byte 3744.
+The output descriptor contains the begin/end addresses and 13 expert prefixes.
+
+## Build
+
+Use the same CANN/driver installation on both Ascend950 servers. The source
+operator was qualified on CANN 9.2.T101; that history does not qualify this
+migration. The native Host build requires `infiniband/verbs.h`, ibv_extend 4.2
+headers/runtime, the real Ascend driver HAL, and CANN runtime libraries.
+
+From the repository root:
+
+```bash
+source /path/to/ascend-toolkit/set_env.sh
+cmake -S . -B build-ep32 -DDEEPEP_BUILD_UBX_DISPATCH_ONLY=ON \
+  -DUBX_BUILD_HARDWARE_TESTS=ON -DCMAKE_BUILD_TYPE=Release \
+  -DASCEND_DRIVER_PATH=/usr/local/Ascend/driver
+cmake --build build-ep32 -j4
+```
+
+Artifacts are under `build-ep32/experiments/ubx_dispatch`:
+
+- `libdeepep_ep32_transport.so`: pinned native RDMA/socket components and the
+  EP32 peer-memory facade. Its exported facade symbols use `deepepEp32` names.
+- `libubx_dispatch_host.so`: direct-launch Host functions.
+- `ubx_dispatch_ep32.o` and `ubx_dispatch_round_barrier.o`: device ELF files.
+- `ubx_dispatch_hardware_ep32`: full EP32 correctness worker.
+
+Set `LD_LIBRARY_PATH` to the artifact directory plus the matching CANN and driver
+runtime directories. Keep driver `devlib` stubs out of runtime paths.
+The directory also supports `cmake -S experiments/ubx_dispatch ...` independently.
+
+## CPU checks
+
+```bash
+cmake -S . -B build-ep32-cpu -DDEEPEP_BUILD_UBX_DISPATCH_ONLY=ON \
+  -DUBX_BUILD_ASCEND=OFF -DBUILD_TESTING=ON \
+  -DCMAKE_CXX_FLAGS=-fno-strict-aliasing
+cmake --build build-ep32-cpu -j4
+ctest --test-dir build-ep32-cpu --output-on-failure
+```
+
+These tests exercise planning, WQE encoding, output layout, launch ABI and Host
+allocation ownership with CPU substitutes. They do not establish device IPC,
+NIC visibility, actual event ordering or performance.
+
+## Hardware validation
+
+Transfer source and dependencies from the workstation using SSH/SCP before
+building; the experiment servers cannot fetch GitHub dependencies. Use the same
+source revision, generated fixtures and toolchain on both servers. Check all
+16 devices on each server are available, and determine the actual per-device NIC
+mapping. Existing matching HCCL environment-qualification evidence may be reused.
+
+On each server run, substituting the server index, physical device IDs, matching
+NIC names and a shared reachable coordinator address:
+
+```bash
+python3 experiments/ubx_dispatch/tests/hardware/run_dispatch_node.py \
+  --host-index 0 --local-ranks 16 --devices DEVICE_0 DEVICE_1 ... DEVICE_15 \
+  --nics NIC_0 NIC_1 ... NIC_15 --coordinator COORDINATOR_IP --port 48200 \
+  --build build-ep32/experiments/ubx_dispatch --output results/ep32-bs32-node0 \
+  --bs 32 --tick-hz 1000000000 --revision SOURCE_REVISION --profile-mode none
+```
+
+Use host-index 1 and a distinct output directory on the second server. The runner
+uses 10 warmup iterations and 50 measured iterations, verifies every iteration
+against independent data/routing references, and checks payload and route queue
+completion after the batch. Repeat with BS64 and BS128. Keep all rank results;
+the same-stream round barrier is excluded from dispatch timing.
+
+The native entry points remain `ubxDispatchGetLayout`, `ubxDispatchCreate`,
+`ubxDispatchLaunch` and `ubxDispatchDestroy`, declared in
+[`include/ubx/dispatch_launch.h`](include/ubx/dispatch_launch.h).
+The caller owns buffers, device arguments and stream lifetime. A stream must
+finish and all ranks must stop using a resource before it is destroyed.
+
+## Implementation and provenance
+
+The kernel and device headers retain the original algorithm. The new
+[`host/transport.cpp`](host/transport.cpp) supplies the same local IPC address
+skew and native RDMA resources through a narrow facade. The source RDMA provider,
+MR registration, queue allocation callbacks and socket bootstrap are carried at
+the pinned runtime revision; no SHMEM QP state is read or modified.
+
+See [`upstream.json`](upstream.json) and
+[`third_party/TileXR/NOTICE.md`](third_party/TileXR/NOTICE.md) for exact revisions,
+source hashes and licenses. Migrated device sources are excluded from automatic
+format rewriting so their source comparison remains meaningful.
+
+When migrating this code, preserve both layers: `include/tilexr_rdma_write_tasks.h`
+and `include/ubx/compact_wqe.h` implement the operator's optimized submission;
+the copied runtime creates and exports the underlying QP/MR resources. Matching
+only an API name or a struct size does not establish queue ABI compatibility.
