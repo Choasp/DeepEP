@@ -192,3 +192,26 @@ two-peer communication test remains. The original clock-aligned performance
 numbers above describe commit `6863d3b`, not the new device-API implementation.
 The new implementation has correctness qualification; its synchronized
 performance has not been measured in this phase.
+
+### Final source qualification
+
+After removing the temporary probes, final implementation commit
+`b776d5d27f4fd394860e0aa2c8a238d2ae2b8fbe` rebuilt successfully on both hosts.
+Its dispatch and round-barrier ELF hashes exactly match the qualified
+`13eee61` production binaries. The new Host build and real SHMEM two-peer
+API test also passed. The complete BS32/64/128 cases were then repeated on
+these final artifacts, each with 32 ranks and 10 + 50 rounds: all 5,760
+rank-rounds passed, with matching Host/device artifacts across both machines
+and idle devices after each case. Diagnostic capture remained disabled.
+
+Final evidence is Cross-Zone task `ep32-final-free-port-cases`, iteration 1,
+event `green-eadad4c0a0704e3f91ca26d439422ac7`, script commit
+`62282bd6f67be2ae618d9f0644cb84bdcbeb8d08`. Result directories are
+`/root/deepep-rdma-b776d5d27f4f/results/dispatch-deepep-rdma-final-bs{32,64,128}-02-host{0,1}`.
+
+Earlier attempts against these final binaries stopped during peer-memory
+initialization (`507899`, driver SMM mapping `ret=8`) or before launch because
+of occupied devices/ports. Those attempts remain recorded as failures, not
+completed cases. The final successful run used the user's authorized NPU
+workload cleanup, confirmed idle devices and port ranges available on both
+hosts. It required no NPU reset or further operator changes.
