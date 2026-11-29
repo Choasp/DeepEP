@@ -4,7 +4,6 @@
 #include "runtime/rt.h"
 #include "host/init/shmem_host_init.h"
 #include "host/mem/shmem_host_heap.h"
-#include "host/data_plane/shmem_host_cc.h"
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -12,15 +11,18 @@
 #include <string>
 #include <vector>
 
+// The pinned SDK exports its Host bootstrap barrier. The API probe must not
+// depend on SDK device RDMA/barrier kernels to establish whether our sends work.
+int32_t aclshmemi_control_barrier_all();
+
 namespace {
 void check(int status, const char* operation)
 {
     if (status) throw std::runtime_error(std::string(operation) + " status=" + std::to_string(status));
 }
-void barrier(aclrtStream stream)
+void barrier()
 {
-    aclshmemx_barrier_all_on_stream(stream);
-    check(aclrtSynchronizeStreamWithTimeout(stream, 60000), "SHMEM barrier");
+    check(aclshmemi_control_barrier_all(), "Host bootstrap barrier");
 }
 uint8_t pattern(uint32_t rank, uint32_t offset)
 {
@@ -102,7 +104,7 @@ void run(uint32_t rank, uint32_t device, const char* endpoint, const char* elf)
         check(aclrtMemcpy(region, data.size(), data.data(), data.size(), ACL_MEMCPY_HOST_TO_DEVICE),
               "initialize region");
         check(aclrtMemset(state, 64, 0, 64), "initialize queue state");
-        barrier(stream);
+        barrier();
         ubx::RdmaProbeResult observed{};
         for (uint32_t first = 0; first < 32; first += 8) {
             ubx::RdmaProbeArgs args{reinterpret_cast<uint64_t>(region),
@@ -122,7 +124,7 @@ void run(uint32_t rank, uint32_t device, const char* endpoint, const char* elf)
                       << " status=" << observed.status << " syndrome=" << observed.state.syndrome << std::endl;
             if (observed.status) throw std::runtime_error("Device RDMA API failed");
         }
-        barrier(stream);
+        barrier();
         check(aclrtMemcpy(data.data(), data.size(), region, data.size(), ACL_MEMCPY_DEVICE_TO_HOST),
               "read received region");
         for (uint32_t packet = 0; packet < 32; ++packet) {
@@ -144,7 +146,7 @@ void run(uint32_t rank, uint32_t device, const char* endpoint, const char* elf)
         std::cout << "{\"rank\":" << rank << ",\"sges\":" << count << ",\"writes\":32,\"sq_blocks\":" << blocks
                   << ",\"qpn\":" << observed.qpn << ",\"passed\":true}" << std::endl;
     }
-    barrier(stream);
+    barrier();
     kernel.close();
     check(aclrtFree(arguments), "free args");
     check(aclrtFree(result), "free result");
