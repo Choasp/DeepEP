@@ -210,12 +210,25 @@ int main()
         assert(quiet(nic.queue, state, nic, 10) == Status::success);
         assert(state.sq_completed == 3 && state.wr_completed == 2 && state.cq_completed == 1);
     }
+    {
+        Nic nic;
+        QueueState state;
+        assert(post_send(nic.queue, state, nic, 0, 0, 32) == Status::success);
+        nic.execute();
+        // A successful opcode does not make the error-layout syndrome valid.
+        nic.cq[0][7] |= 4U;
+        assert(quiet(nic.queue, state, nic, 3) == Status::success);
+        assert(state.syndrome == 0 && state.sq_completed == 1 && state.cq_completed == 1);
+    }
     for (uint32_t failure = 0; failure < 4; ++failure) {
         Nic nic;
         QueueState state;
         assert(post_send(nic.queue, state, nic, 0, 0, 32) == Status::success);
         if (failure) nic.execute();
-        if (failure == 1) nic.cq[0][7] |= 5;
+        if (failure == 1) {
+            nic.cq[0][1] = 30U << 27;
+            nic.cq[0][7] |= 5;
+        }
         if (failure == 2) nic.cq[0][0] ^= 1;
         if (failure == 3) nic.cq[0][7] += 1U << 16;
         const Status expected = failure == 0   ? Status::timeout

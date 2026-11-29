@@ -196,7 +196,9 @@ DEEPEP_RDMA_INLINE Status poll_completion(const Queue& queue, QueueState& state,
     if (opcode == 31U || (identity >> 31) != uint32_t((state.cq_completed & queue.cq_depth) != 0))
         return Status::pending;
     const uint32_t status = io.cqe_word(7);
-    if (opcode == 30U || (status & 0xffU)) {
+    // The syndrome byte is meaningful only for an error CQE. HNS and
+    // SHMEM identify that layout through opcode 0x1e, not its reserved bytes.
+    if (opcode == 30U) {
         state.syndrome = status & 0xffU;
         return state.error = Status::completion_error;
     }
