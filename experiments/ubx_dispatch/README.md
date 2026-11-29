@@ -3,8 +3,10 @@
 This experiment runs the migrated UBX dispatch through a direct C Host interface.
 It preserves EP32 (two servers, 16 NPUs each), 384 experts, TopK=8, BS32/64/128,
 56 AIV roles, the two payload landing groups and replicate4 route exchange.
-It builds its native verbs/ibv_extend transport in this repository and requires
-neither a preinstalled TileXR library nor Torch/SHMEM for the standalone build.
+It uses DeepEP-owned device RDMA publication, completion and quiet operations,
+and builds its native verbs/ibv_extend Host transport in this repository.
+The default build requires the pinned SHMEM headers for queue metadata types;
+the EP32 operator does not link or initialize SHMEM or require Torch/TileXR libraries.
 `ElasticBuffer`, `EPHandle` and combine integration are outside this phase.
 
 Input fields remain separate registered GM arrays: 3584 bytes of hidden per token,
@@ -28,6 +30,7 @@ From the repository root:
 source /usr/local/Ascend/ascend-toolkit/latest/set_env.sh
 cmake -S . -B build-ep32 -DDEEPEP_BUILD_UBX_DISPATCH_ONLY=ON \
   -DUBX_BUILD_HARDWARE_TESTS=ON -DCMAKE_BUILD_TYPE=Release \
+  -DUBX_SHMEM_ROOT=/path/to/pinned/shmem-sdk \
   -DASCEND_DRIVER_PATH=/usr/local/Ascend/driver
 cmake --build build-ep32 -j4
 ```
@@ -103,7 +106,14 @@ finish and all ranks must stop using a resource before it is destroyed.
 
 ## Implementation and provenance
 
-The kernel and device headers retain the original algorithm. The new
+The kernel retains the original algorithm and vectorized four-SGE WQE encoder.
+[`include/ubx/deepep_rdma.h`](include/ubx/deepep_rdma.h) adapts its existing Host
+resources to `deep_ep::rdma`; submission and completion use the new API.
+The separate round-barrier kernel retains its private native RDMA implementation
+outside operator timing. `UBX_USE_DEEPEP_RDMA=OFF` selects the previous device
+implementation for baseline reproduction.
+
+The
 [`host/transport.cpp`](host/transport.cpp) supplies the same local IPC address
 skew and native RDMA resources through a narrow facade. The source RDMA provider,
 MR registration, queue allocation callbacks and socket bootstrap are carried at
@@ -114,7 +124,8 @@ See [`upstream.json`](upstream.json) and
 source hashes and licenses. Migrated device sources are excluded from automatic
 format rewriting so their source comparison remains meaningful.
 
-When migrating this code, preserve both layers: `include/tilexr_rdma_write_tasks.h`
-and `include/ubx/compact_wqe.h` implement the operator's optimized submission;
-the copied runtime creates and exports the underlying QP/MR resources. Matching
-only an API name or a struct size does not establish queue ABI compatibility.
+The API's separate two-peer test uses actual SHMEM-created queues and heap
+registrations. It exercises single-SGE and four-SGE writes, completion checks
+and persistent queue state across launches. The EP32 integration retains
+native Host resource creation and changes its device queue operations.
+See [the implementation contract](../../docs/plans/2026-11-29-ep32-shmem-rdma.md).

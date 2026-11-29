@@ -136,9 +136,17 @@ DEEPEP_RDMA_INLINE Status post_send_batch(const Queue& queue, QueueState& state,
     const uint32_t stop_slot = next_head & (queue.sq_depth - 1U);
     io.invalidate_next(queue.sq + uint64_t(stop_slot) * kBlockBytes, (next_head & queue.sq_depth) ? 0x7fU : 0xffU);
     const uint32_t slot = state.sq_head & (queue.sq_depth - 1U);
-    const uint32_t first = blocks < queue.sq_depth - slot ? blocks : queue.sq_depth - slot;
-    io.copy_sq(queue.sq + uint64_t(slot) * kBlockBytes, scratch_offset, first * kBlockBytes);
-    if (first != blocks) io.copy_sq(queue.sq, scratch_offset + first * kBlockBytes, (blocks - first) * kBlockBytes);
+    // A NIC watching the previous stop may resume before the next doorbell.
+    // Complete the body before making its first block valid.
+    if (blocks > 1) {
+        const uint32_t body_slot = (slot + 1U) & (queue.sq_depth - 1U);
+        const uint32_t body_blocks = blocks - 1U;
+        const uint32_t first = body_blocks < queue.sq_depth - body_slot ? body_blocks : queue.sq_depth - body_slot;
+        io.copy_sq(queue.sq + uint64_t(body_slot) * kBlockBytes, scratch_offset + kBlockBytes, first * kBlockBytes);
+        if (first != body_blocks)
+            io.copy_sq(queue.sq, scratch_offset + (first + 1U) * kBlockBytes, (body_blocks - first) * kBlockBytes);
+    }
+    io.copy_sq(queue.sq + uint64_t(slot) * kBlockBytes, scratch_offset, kBlockBytes);
     const Pending pending{next_head, state.wr_head + wr_count};
     io.store_pending(queue.pending_address + uint64_t(state.cq_head & (queue.pending_capacity - 1U)) * sizeof(Pending),
                      pending);

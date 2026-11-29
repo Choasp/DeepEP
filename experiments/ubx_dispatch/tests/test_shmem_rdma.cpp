@@ -1,5 +1,6 @@
 // Model the NIC's SGL gather and CQE generation independently of the device publisher.
 #include <deep_ep/comm/rdma_wire.hpp>
+#include "ubx/rdma_binding.h"
 #include <array>
 #include <cassert>
 #include <cstring>
@@ -19,6 +20,7 @@ struct Nic {
     std::map<uint64_t, Pending> pending;
     std::array<uint8_t, 4096> local{}, remote{};
     std::vector<int> order;
+    std::vector<uint64_t> published_addresses;
     uint32_t nic_sq = 0, nic_wr = 0, nic_cq = 0, published_head = 0, sq_tail = 0, cq_tail = 0;
 
     Nic()
@@ -39,6 +41,7 @@ struct Nic {
     void copy_sq(uint64_t address, uint32_t offset, uint32_t bytes)
     {
         order.push_back(2);
+        published_addresses.push_back(address);
         assert(address >= queue.sq && address - queue.sq + bytes <= sq.size());
         std::memcpy(sq.data() + address - queue.sq, scratch.data() + offset, bytes);
     }
@@ -123,6 +126,28 @@ int main()
 {
     {
         Nic nic;
+        TileXRRDMADeviceView view{};
+        auto& q = view.queue;
+        q.sq = nic.queue.sq;
+        q.cq = nic.queue.cq;
+        q.state = 0x8000;
+        q.doorbell = nic.queue.sq_doorbell;
+        q.cqDbr = nic.queue.cq_doorbell_record;
+        q.pendingBatches = nic.queue.pending_address;
+        q.sqDepth = q.cqDepth = 8192;
+        q.cqEntryBytes = 64;
+        q.pendingCapacity = 8191;
+        q.maxSendSge = 4;
+        q.dbMode = TILEXR_RDMA_DB_HARD;
+        q.sqDbValue = (2ULL << 53) | (4ULL << 50);
+        const auto queue = ubx::normalize_rdma_queue(view);
+        assert(validate_queue(queue) == Status::success);
+        assert(queue.pending_capacity == 4096 && queue.pending_capacity <= q.pendingCapacity);
+        assert(queue.gid_index == 2 && queue.mtu_shift == 4);
+        assert(queue.sq_tail_address == q.state + offsetof(QueueState, sq_completed));
+    }
+    {
+        Nic nic;
         QueueState state;
         assert(post_send(nic.queue, state, nic, 128, 64, 96) == Status::success);
         assert((nic.order == std::vector<int>{1, 2, 3}));
@@ -139,6 +164,7 @@ int main()
         const Sge sges[]{{32, 32, 0}, {256, 64, 0}, {512, 32, 0}, {2048, 32, 0}};
         for (uint32_t iteration = 0; iteration < 48; ++iteration) {
             assert(post_send_sgl(nic.queue, state, nic, 128, sges, 4) == Status::success);
+            if (!iteration) assert((nic.published_addresses == std::vector<uint64_t>{nic.queue.sq + 64, nic.queue.sq}));
             nic.execute();
             // A fresh launch restores the same queue state and pending boundaries.
             QueueState restored = state;
@@ -164,7 +190,10 @@ int main()
         const Sge sges[]{{32, 32, 0}, {128, 32, 0}, {256, 32, 0}, {512, 32, 0}};
         for (uint32_t i = 0; i < 3; ++i) {
             assert(post_send_sgl(nic.queue, state, nic, 0, sges, 4) == Status::success);
-            if (!i) assert((nic.order == std::vector<int>{1, 2, 2, 3}));
+            if (!i) {
+                assert((nic.order == std::vector<int>{1, 2, 2, 3}));
+                assert((nic.published_addresses == std::vector<uint64_t>{nic.queue.sq, nic.queue.sq + 7 * 64}));
+            }
             nic.execute();
             assert(quiet(nic.queue, state, nic, 10) == Status::success);
             assert(state.sq_completed == 9 + 2 * i && state.wr_completed == 65536 + i);

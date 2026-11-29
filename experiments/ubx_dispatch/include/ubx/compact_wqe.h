@@ -19,8 +19,12 @@ public:
         // 单包和双包都占两个 SQ 块，直接按 WQE 数量提交。
         const uint32_t blocks = owned_.count * kPayloadSqBlocks;
         MarkBatch(trace, blocks);
+#ifdef UBX_DEEPEP_RDMA
+        return io.PostPrepared(view,owned_.count,blocks,*this,trace);
+#else
         return TileXR::RdmaWire::PutPreparedTasks(view,owned_.count,blocks,*this,
             TileXR::RDMAWriteTaskOptions{},io,trace);
+#endif
     }
     template<class IO,class Trace>
     __aicore__ inline void Encode(IO& io,const TileXRRDMADeviceView& view,uint64_t firstSq,uint64_t firstWr,Trace& trace) const {

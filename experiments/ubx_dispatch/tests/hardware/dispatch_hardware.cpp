@@ -8,6 +8,9 @@
 #include "ubx/route_sync.h"
 #include "ep32_transport.h"
 #include "clock_wait.h"
+#ifdef UBX_DEEPEP_RDMA
+#include <deep_ep/comm/rdma_wire.hpp>
+#endif
 #include <acl/acl.h>
 #include <cstdlib>
 #include <fstream>
@@ -37,6 +40,28 @@ void Upload(void* p, const void* data, size_t bytes)
 void Download(void* p, uint64_t address, size_t bytes)
 {
     Check(aclrtMemcpy(p, bytes, reinterpret_cast<void*>(address), bytes, ACL_MEMCPY_DEVICE_TO_HOST), "download");
+}
+// Keep the existing queue evidence schema while reading the selected backend's
+// actual persistent state. The independent payload/output oracle is unchanged.
+int CopyQueueState(TileXRRDMADeviceState& out, uint64_t address)
+{
+#ifdef UBX_DEEPEP_RDMA
+    deep_ep::rdma::QueueState state{};
+    const int rc =
+        aclrtMemcpy(&state, sizeof(state), reinterpret_cast<void*>(address), sizeof(state), ACL_MEMCPY_DEVICE_TO_HOST);
+    if (rc) return rc;
+    out.producer = state.sq_head;
+    out.completed = state.sq_completed;
+    out.cqConsumer = state.cq_completed;
+    out.error = uint32_t(state.error);
+    out.syndrome = state.syndrome;
+    out.reserved[1] = state.wr_head;
+    out.reserved[2] = state.cq_head;
+    out.reserved[3] = state.wr_head - state.wr_completed;
+    return 0;
+#else
+    return aclrtMemcpy(&out, sizeof(out), reinterpret_cast<void*>(address), sizeof(out), ACL_MEMCPY_DEVICE_TO_HOST);
+#endif
 }
 void Transport(bool memory, const std::string& bootstrap, const char* nic)
 {
@@ -647,8 +672,7 @@ int main(int argc, char** argv)
             for (uint32_t q = 0U; q < views.size() + ubx::kRouteGroups; ++q) {
                 const auto& view = q < views.size() ? views[q] : routeViews[q - views.size()];
                 TileXRRDMADeviceState state{};
-                const int stateCopy = aclrtMemcpy(&state, sizeof(state), reinterpret_cast<void*>(view.queue.state),
-                                                  sizeof(state), ACL_MEMCPY_DEVICE_TO_HOST);
+                const int stateCopy = CopyQueueState(state, view.queue.state);
                 std::array<uint32_t, 8> source{};
                 const uint64_t sourceAddress =
                     q < views.size() ? view.localAddress + memory.layout.epochFlags + q * 32U
@@ -880,7 +904,7 @@ int main(int argc, char** argv)
             for (uint32_t prior = 0U; prior < q; ++prior)
                 require(views[q].queue.state != views[prior].queue.state, "aliased sender QP state");
             TileXRRDMADeviceState state{};
-            Download(&state, views[q].queue.state, sizeof(state));
+            Check(CopyQueueState(state, views[q].queue.state), "read sender queue state");
             require(state.error == 0U && state.syndrome == 0U && state.producer == state.completed &&
                         state.cqConsumer == state.reserved[2] && state.cqConsumer <= rounds &&
                         state.reserved[3] == 0U && bool(state.producer) == bool(state.cqConsumer),
@@ -904,7 +928,7 @@ int main(int argc, char** argv)
         routeQueue << '[';
         for (uint32_t target = 0U; target < ubx::kRouteGroups; ++target) {
             TileXRRDMADeviceState state{};
-            Download(&state, routeViews[target].queue.state, sizeof(state));
+            Check(CopyQueueState(state, routeViews[target].queue.state), "read route queue state");
             // 每轮提交一个64 B SQ块，回收一条CQE并写回状态。
             require(state.error == 0U && state.syndrome == 0U && state.producer == rounds &&
                         state.producer == state.completed && state.cqConsumer == rounds &&

@@ -17,6 +17,12 @@
 #include "ubx/sender_profile.h"
 #include "tilexr_rdma_write_tasks.h"
 #include "ubx/compact_wqe.h"
+#ifdef UBX_DEEPEP_RDMA
+#include "ubx/deepep_rdma.h"
+using DispatchRdmaContext = ubx::DispatchRdmaContext;
+#else
+using DispatchRdmaContext = TileXR::RDMAWriteContext;
+#endif
 #include "ubx/vector_epoch.h"
 namespace {
 constexpr uint32_t kRouteBytes = ubx::kFullRouteBytes;
@@ -63,10 +69,13 @@ __aicore__ inline void WriteGm(uint64_t address, const AscendC::LocalTensor<uint
 }
 // 诊断沿用原事件编号。拦截 CQ 读取/回收边界，生产空 trace 消除所有打点。
 // PollEnd 在最后一次 CQ 快照解码后、CQ consumer 发布前记录；RetireEnd 在 UB state 更新后记录。
+#ifdef UBX_DEEPEP_RDMA
+template <class Trace> using SenderTaskIO = ubx::DispatchRdmaIo<Trace>;
+#else
 template <class Trace>
 class SenderTaskIO : public TileXR::RdmaWire::TaskQueueIO {
 public:
-    __aicore__ inline SenderTaskIO(TileXR::RDMAWriteContext& context,
+    __aicore__ inline SenderTaskIO(DispatchRdmaContext& context,
         const AscendC::LocalTensor<uint8_t>& scratch, Trace& trace)
         : TaskQueueIO(context, scratch), trace_(trace) {}
     __aicore__ inline void ReadCqe(uint64_t address) {
@@ -128,21 +137,26 @@ __aicore__ inline void WaitSubmittedTasks(const TileXRRDMADeviceView& view,IO& i
         io.StoreState(state);
     }
 }
+#endif
 struct NoLocalReceive {
     __aicore__ inline uint32_t operator()() const { return 0U; }
 };
 // 发送完成等待使用独占CQ scratch，直到回收和Save完成。
 template<class Trace>
-__aicore__ inline void FinishSubmission(TileXR::RDMAWriteContext& context,
+__aicore__ inline void FinishSubmission(DispatchRdmaContext& context,
     const AscendC::LocalTensor<uint8_t>& cqScratch,Trace& trace) {
     SenderTaskIO<Trace> io(context,cqScratch,trace);
     trace.Mark(ubx::profile::WaitBegin);
+#ifdef UBX_DEEPEP_RDMA
+    io.quiet();
+#else
     WaitSubmittedTasks(context.View(),io);
+#endif
     trace.Mark(ubx::profile::WaitEnd);
     context.Save();
 }
 template<class Submitter,class Trace>
-__aicore__ inline uint32_t SubmitRestoredAndWait(TileXR::RDMAWriteContext& context,
+__aicore__ inline uint32_t SubmitRestoredAndWait(DispatchRdmaContext& context,
     Submitter& submitter,const AscendC::LocalTensor<uint8_t>& workspace,Trace& trace) {
     SenderTaskIO<Trace> io(context,workspace[kRdmaOffset],trace);
     submitter.Post(context.View(),io,trace);
@@ -154,7 +168,7 @@ __aicore__ inline uint32_t SubmitRestoredAndWait(TileXR::RDMAWriteContext& conte
 template<class Submitter,class Trace>
 __aicore__ inline uint32_t SubmitAndWaitBatch(const __gm__ TileXRRDMADeviceView* deviceView,
     Submitter& submitter,const AscendC::LocalTensor<uint8_t>& workspace,Trace& trace) {
-    TileXR::RDMAWriteContext context(workspace[kRdmaContextOffset]);
+    DispatchRdmaContext context(workspace[kRdmaContextOffset]);
     trace.Mark(ubx::profile::SubmitBegin);
     context.Restore(deviceView);
     return SubmitRestoredAndWait(context,submitter,workspace,trace);
@@ -196,7 +210,7 @@ __aicore__ inline uint32_t Send(const ubx::SenderLaunchArgs& args, uint32_t core
     // Compare已下发Vector指令；标量加载view并下发64 B state读取，与独立的路由规划重叠。
     // route/规划工作区与context不重叠；不提前等待MTE2，也不使用其他核或线程。
     const auto* view=reinterpret_cast<const __gm__ TileXRRDMADeviceView*>(args.qpViews)+core;
-    TileXR::RDMAWriteContext context(workspace[contextOffset]);
+    DispatchRdmaContext context(workspace[contextOffset]);
     trace.Mark(ubx::profile::QpPrefetchBegin);
     context.BeginRestore(view);
     trace.Mark(ubx::profile::QpPrefetchEnd);
@@ -642,6 +656,12 @@ __aicore__ inline void ReadDispatchPeerRoute(const ubx::RouteSyncArgs& routes,ui
     trace.MarkAt(loaded,ubx::profile::RouteSyncEnd);
 }
 // 每个路由QP每轮只有一条WR。队列状态和唯一的pending项由发送核保留到轮末。
+#ifdef UBX_DEEPEP_RDMA
+struct RouteSendState {
+    uint64_t qpView = 0;
+    ubx::DispatchRdmaContext context;
+};
+#else
 struct RouteSendState {
     __aicore__ inline RouteSendState() : qpView(0U) {}
     uint64_t qpView;
@@ -667,6 +687,7 @@ public:
 private:
     RouteSendState& send_;
 };
+#endif
 // 前4个中转核按目标组选择view及偏移；其余核不发送路由，也不持有路由QP。
 __aicore__ inline uint64_t RouteQpAddress(const ubx::RouteSyncArgs& sync,uint32_t core) {
     return core<ubx::kRouteGroups?sync.qpView+uint64_t(core)*sizeof(TileXRRDMADeviceView):0U;
@@ -692,6 +713,15 @@ __aicore__ inline void PostRouteSend(const ubx::RouteSyncArgs& sync,uint32_t bs,
     const uint64_t localOffset=view.localBytes-sync.routeBytes+sync.roundOffset;
     const auto* offsets=reinterpret_cast<const __gm__ uint64_t*>(sync.remoteOffsets);
     const RouteWqe batch{localOffset,offsets[core],ubx::RouteSlotBytes(bs)};
+#ifdef UBX_DEEPEP_RDMA
+    send.context.Restore(reinterpret_cast<const __gm__ TileXRRDMADeviceView*>(send.qpView));
+    TileXR::RdmaDeviceDetail::Sync<AscendC::HardEvent::V_MTE3>();
+    CopyRouteOut(view.localAddress+localOffset+ubx::RouteFlagOffset(bs),
+        epoch.Values().ReinterpretCast<uint8_t>(),ubx::kRouteFlagBytes);
+    ubx::NoSenderProfile trace;
+    ubx::DispatchRdmaIo<ubx::NoSenderProfile> io(send.context,w[512U],trace);
+    io.post_send(offsets[core],localOffset,ubx::RouteSlotBytes(bs));
+#else
     RouteQueueIo io(view.queue.state,w,send);
     io.Restore();
     // MTE3 写紧邻正文的 epoch，stop 发布的完成等待同时排空这次写入。
@@ -700,14 +730,21 @@ __aicore__ inline void PostRouteSend(const ubx::RouteSyncArgs& sync,uint32_t bs,
         epoch.Values().ReinterpretCast<uint8_t>(),ubx::kRouteFlagBytes);
     ubx::NoSenderProfile trace;
     TileXR::RdmaWire::PutPreparedTasks(view,1U,1U,batch,TileXR::RDMAWriteTaskOptions{},io,trace);
+#endif
 }
 __aicore__ inline void FinishRouteSend(RouteSendState& send,const AscendC::LocalTensor<uint8_t>& w) {
+#ifdef UBX_DEEPEP_RDMA
+    ubx::NoSenderProfile trace;
+    ubx::DispatchRdmaIo<ubx::NoSenderProfile> io(send.context,w[512U],trace);
+    io.quiet();
+#else
     // 业务搬运排空后回收CQE，将下一轮所需的完成状态写回GM。
     const auto view=TileXR::RdmaDeviceDetail::LoadView(
         reinterpret_cast<const __gm__ TileXRRDMADeviceView*>(send.qpView));
     RouteQueueIo io(view.queue.state,w,send);
     WaitSubmittedTasks(view,io);
     io.Save();
+#endif
 }
 template<class Trace=ubx::NoSenderProfile>
 __aicore__ inline void PrepareRelayRoutes(const ubx::RouteSyncArgs& sync,uint32_t rank,uint32_t bs,uint32_t core,

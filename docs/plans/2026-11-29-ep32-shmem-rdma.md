@@ -21,10 +21,12 @@ remains the acceptance criterion for output correctness.
 - Put new device interfaces in DeepEP's own namespace and headers, using the
   existing snake_case parameter/function conventions. Do not change shared APIs
   already used by other operators.
-- Use SHMEM's queue/MR metadata and resource lifetime, including its
-  `[peer][qp_idx]` context indexing and symmetric-heap address translation.
-  Give every active queue exactly one AIV writer. Host-side SHMEM initialization
-  and allocation are outside the operator timing boundary.
+- Support SHMEM's queue/MR metadata, `[peer][qp_idx]` indexing and symmetric-heap
+  address translation, plus a normalized queue view for existing Host resources.
+  The two-peer API test uses real SHMEM queues. EP32 dispatch retains its
+  previously qualified native Host QP/MR creation and IPC mappings; it adapts
+  those resource descriptors to the same DeepEP publication/completion layer.
+  Give every active queue exactly one AIV writer. Host setup is outside timing.
 - Implement WQE construction, publication, completion polling and quiet in the
   new layer. Do not mix SHMEM's public put/poll/quiet helpers into queues whose
   accounting has been extended for SGL.
@@ -62,10 +64,12 @@ remains the acceptance criterion for output correctness.
 3. Extend the encoder/submission layer to multiple SGEs. Exercise segmented
    source data, queue capacity/owner boundaries, batch-tail CQEs and continuation
    across launches; then verify actual SGL reception on the hardware.
-4. Adapt only the standalone EP32 dispatch's cross-host payload and route paths
-   and its required Host setup. Preserve algorithm roles, raw inputs/outputs,
-   IPC/MTE dependencies and existing profiling modes. Verify all used queues are
-   drained before any SHMEM synchronization/finalization can touch them.
+4. Adapt only the standalone EP32 dispatch's cross-host payload and route paths.
+   Preserve algorithm roles, raw inputs/outputs, Host resource creation,
+   IPC/MTE dependencies and profiling modes. Its independent round-barrier
+   kernel keeps its existing private QP and implementation outside operator
+   timing. Read the new state ABI for Host queue evidence. With SHMEM resources,
+   drain all custom queues before SDK synchronization/finalization.
 5. Run the existing CPU and Python checks and inspect the final scoped diff.
    Fetch source/dependencies on the green workstation, SCP them to the servers,
    build against CANN 9.2.T101 and qualify all 32 ranks for BS32/64/128. Preserve

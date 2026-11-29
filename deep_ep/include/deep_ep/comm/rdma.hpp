@@ -161,6 +161,25 @@ struct QueueContext {
     uint64_t state_address;
 };
 
+// Bind a normalized Host-owned queue/MR view. The caller exclusively owns the
+// queue and initializes its persistent state to zero before its first use.
+__aicore__ inline Status bind_queue(QueueContext& context, const Queue& queue, uint64_t state_address)
+{
+    const Status valid = validate_queue(queue);
+    if (valid != Status::success || !state_address || (state_address & 63U)) return Status::invalid;
+    context.queue = queue;
+    context.state_address = state_address;
+    context.state = detail::load_state(state_address);
+    auto& state = context.state;
+    if (!state.reserved[0]) {
+        state.reserved[0] = kStateTag;
+        state.reserved[1] = queue.qpn;
+    } else if (state.reserved[0] != kStateTag || state.reserved[1] != queue.qpn) {
+        return Status::protocol_error;
+    }
+    return state.error;
+}
+
 // QP0 is reserved for SHMEM's control traffic. Application queues are exclusively
 // owned by this layer even after quiet: SDK writes use a single-WQEBB WR counter.
 // region/remote_region are local symmetric pointers to the corresponding regions.
