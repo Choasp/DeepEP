@@ -65,7 +65,7 @@ struct Kernel {
     }
 };
 
-void run(uint32_t rank, uint32_t device, const char* endpoint, const char* elf)
+void run(uint32_t rank, uint32_t device, uint32_t gid_index, const char* endpoint, const char* elf)
 {
     check(aclInit(nullptr), "aclInit");
     check(aclrtSetDevice(device), "aclrtSetDevice");
@@ -115,7 +115,8 @@ void run(uint32_t rank, uint32_t device, const char* endpoint, const char* elf)
                                     count == 1 ? 1U : 2U,
                                     count,
                                     first,
-                                    8};
+                                    8,
+                                    gid_index};
             check(aclrtMemcpy(arguments, sizeof(args), &args, sizeof(args), ACL_MEMCPY_HOST_TO_DEVICE), "copy args");
             kernel.launch(arguments, stream);
             check(aclrtMemcpy(&observed, sizeof(observed), result, sizeof(observed), ACL_MEMCPY_DEVICE_TO_HOST),
@@ -162,10 +163,12 @@ void run(uint32_t rank, uint32_t device, const char* endpoint, const char* elf)
 int main(int argc, char** argv)
 {
     try {
-        if (argc != 5) throw std::runtime_error("Usage: deepep_rdma_hardware RANK DEVICE tcp://IP:PORT PROBE_ELF");
+        if (argc != 6)
+            throw std::runtime_error("Usage: deepep_rdma_hardware RANK DEVICE GID_INDEX tcp://IP:PORT PROBE_ELF");
         const auto rank = uint32_t(std::stoul(argv[1])), device = uint32_t(std::stoul(argv[2]));
-        if (rank > 1 || device > 15) throw std::runtime_error("Invalid rank/device");
-        run(rank, device, argv[3], argv[4]);
+        const auto gid_index = uint32_t(std::stoul(argv[3]));
+        if (rank > 1 || device > 15 || gid_index > 127) throw std::runtime_error("Invalid rank/device/GID");
+        run(rank, device, gid_index, argv[4], argv[5]);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << std::endl;

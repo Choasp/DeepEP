@@ -10,9 +10,10 @@ extern "C" __global__ __aicore__ void deepep_rdma_probe(__gm__ ubx::RdmaProbeArg
     pipe.InitBuffer(buffer, deep_ep::rdma::kScratchBytes);
     const auto scratch = buffer.Get<uint8_t>();
     deep_ep::rdma::QueueContext context{};
-    auto status = deep_ep::rdma::bind_queue(
-        context, args->peer, args->qp_idx, reinterpret_cast<__gm__ uint8_t*>(args->region), ubx::kRdmaProbeRegionBytes,
-        reinterpret_cast<__gm__ uint8_t*>(args->region), ubx::kRdmaProbeRegionBytes, args->state, args->pending);
+    auto status =
+        deep_ep::rdma::bind_queue(context, args->peer, args->qp_idx, reinterpret_cast<__gm__ uint8_t*>(args->region),
+                                  ubx::kRdmaProbeRegionBytes, reinterpret_cast<__gm__ uint8_t*>(args->region),
+                                  ubx::kRdmaProbeRegionBytes, args->state, args->pending, args->gid_index);
     for (uint32_t i = 0; i < args->count && status == deep_ep::rdma::Status::success; ++i) {
         const uint32_t packet = args->first + i;
         const uint64_t source = uint64_t(packet) * ubx::kRdmaProbeSourceStride;

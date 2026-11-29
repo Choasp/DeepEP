@@ -12,7 +12,7 @@ constexpr uint32_t kRdmaProbeSgeBytes[4] = {32, 64, 32, 128};
 
 struct RdmaProbeArgs {
     uint64_t region, state, pending, result;
-    uint32_t peer, qp_idx, num_sges, first, count;
+    uint32_t peer, qp_idx, num_sges, first, count, gid_index;
 };
 struct alignas(64) RdmaProbeResult {
     deep_ep::rdma::QueueState state;

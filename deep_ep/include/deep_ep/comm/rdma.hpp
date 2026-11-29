@@ -92,7 +92,7 @@ public:
         write_u32(queue.sq_head_address, head);
         const uint64_t doorbell = uint64_t(queue.qpn) | (1ULL << 20) | (uint64_t(queue.cos) << 24) | (21ULL << 27) |
                                   (uint64_t((head >> 8) & 255U) << 32) | (uint64_t(queue.mtu_shift) << 50) |
-                                  (1ULL << 53);
+                                  (uint64_t(queue.gid_index) << 53);
         const uint64_t address = queue.sq_doorbell + (queue.pi_on_chip ? uint64_t(head & 255U) * 8 : 0);
         sync<AscendC::HardEvent::MTE3_S>();
         st_dev(doorbell, reinterpret_cast<__gm__ uint64_t*>(address), 0);
@@ -164,10 +164,12 @@ struct QueueContext {
 // QP0 is reserved for SHMEM's control traffic. Application queues are exclusively
 // owned by this layer even after quiet: SDK writes use a single-WQEBB WR counter.
 // region/remote_region are local symmetric pointers to the corresponding regions.
+// gid_index must match the local GID selected for the QP's RoCE address family.
+// The pinned SHMEM SQ context does not carry this doorbell field.
 __aicore__ inline Status bind_queue(QueueContext& context, uint32_t peer, uint32_t qp_idx, __gm__ uint8_t* region,
                                     uint64_t region_bytes, __gm__ uint8_t* remote_region, uint64_t remote_bytes,
-                                    uint64_t state_address, uint64_t pending_address, uint32_t pending_capacity = 64,
-                                    uint32_t max_sges = 4)
+                                    uint64_t state_address, uint64_t pending_address, uint32_t gid_index,
+                                    uint32_t pending_capacity = 64, uint32_t max_sges = 4)
 {
     // Same metadata lookup as SHMEM's aclshmemi_qp_info_fetch, without importing
     // its public send/quiet implementation and unrelated backend definitions.
@@ -209,7 +211,7 @@ __aicore__ inline Status bind_queue(QueueContext& context, uint32_t peer, uint32
                           sq->mtu_shift,
                           sq->db_cos,
                           ACLSHMEMI_HNS_1825_PI_ON_CHIP,
-                          0};
+                          gid_index};
     const Status valid = validate_queue(context.queue);
     if (valid != Status::success) return valid;
     context.state_address = state_address;

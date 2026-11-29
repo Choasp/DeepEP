@@ -35,7 +35,7 @@ struct Queue {
     uint64_t local_address, local_bytes, remote_address, remote_bytes;
     uint32_t sq_depth, cq_depth, cqe_bytes, pending_capacity;
     uint32_t qpn, local_key, remote_key, max_sges;
-    uint32_t mtu_shift, cos, pi_on_chip, reserved;
+    uint32_t mtu_shift, cos, pi_on_chip, gid_index;
 };
 
 struct alignas(64) QueueState {
@@ -79,7 +79,7 @@ DEEPEP_RDMA_INLINE Status validate_queue(const Queue& queue)
         !queue.sq_doorbell || !queue.cq_doorbell_record || !queue.pending_address || !power_of_two(queue.sq_depth) ||
         !power_of_two(queue.cq_depth) || !power_of_two(queue.pending_capacity) || queue.cqe_bytes != 64 ||
         (!queue.pi_on_chip && !queue.sq_doorbell_record) || !queue.max_sges || queue.max_sges > kMaxSges ||
-        queue.qpn > 0xfffffU || queue.reserved)
+        queue.qpn > 0xfffffU || queue.gid_index > 127U)
         return Status::invalid;
     return Status::success;
 }

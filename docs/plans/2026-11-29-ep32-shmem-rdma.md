@@ -35,6 +35,8 @@ remains the acceptance criterion for output correctness.
   SQ blocks, owner bits, an invalid next entry before publishing a valid WQE,
   completed UB-to-GM copies and cache maintenance before doorbells, and the
   configured hardware/software PI mode.
+  Host supplies the local SGID index matching the QP's RoCE address family:
+  the pinned SQ context omits it, while the SDK send path hardcodes index 1.
 - Track SQ block positions, WR ordinals and CQ consumer positions separately.
   A four-SGE WRITE occupies two SQ blocks but is one WR; a signaled batch tail
   can complete multiple preceding unsignaled WRs. Retain enough state to map
