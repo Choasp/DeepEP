@@ -37,7 +37,7 @@ bool Matches(const ubx::RdmaViewSnapshot& observed, uint32_t stage, const TileXR
            observed.local_key == source.localKey && observed.remote_key == source.remoteKey &&
            observed.qpn == source.queue.qpn && observed.state_address == source.queue.state;
 }
-bool MatchesWire(const ubx::RdmaViewProbeResult& observed, const TileXRRDMADeviceView& source)
+bool MatchesWire(const ubx::RdmaViewProbeResult& observed, const TileXRRDMADeviceView& source, uint64_t flagOffset)
 {
     // The first remote hit in the deterministic routes is token 1; token 2
     // also hits ranks 16..23, so the first packet contains those two tokens.
@@ -46,7 +46,7 @@ bool MatchesWire(const ubx::RdmaViewProbeResult& observed, const TileXRRDMADevic
         return (value >> 24) | ((value >> 8) & 0xff00U) | ((value << 8) & 0xff0000U) | (value << 24);
     };
     const auto address = [&](uint32_t index) { return (uint64_t(word(index)) << 32) | word(index + 1); };
-    const std::array<uint64_t, 4> offsets{{3584, 114816, 118816, 119808}};
+    const std::array<uint64_t, 4> offsets{{3584, 114816, 118816, flagOffset}};
     const std::array<uint32_t, 4> lengths{{7168, 256, 64, 32}};
     if (word(5) != 7520 || address(8) != source.remoteAddress + 131072 + 3776 || word(10) != source.remoteKey ||
         word(11) != (source.localKey & 0xffffff00U))
@@ -140,11 +140,19 @@ int Run(uint32_t device, uint32_t mode, const char* path, uint32_t cores)
     std::vector<ubx::RdmaViewProbeResult> observed(cores);
     const size_t outputBytes = observed.size() * sizeof(observed[0]);
     const int copyStatus = aclrtMemcpy(observed.data(), outputBytes, output, outputBytes, ACL_MEMCPY_DEVICE_TO_HOST);
+    std::vector<std::array<uint32_t, 8>> epochs(cores);
+    int epochCopyStatus = 0;
+    if (mode == 4) {
+        const size_t bytes = epochs.size() * sizeof(epochs[0]);
+        epochCopyStatus = aclrtMemcpy(epochs.data(), bytes, reinterpret_cast<void*>(source.localAddress + 119808),
+                                      bytes, ACL_MEMCPY_DEVICE_TO_HOST);
+    }
     std::array<bool, ubx::kRdmaViewSnapshots> stages;
     stages.fill(true);
     uint32_t completed = ubx::kRdmaViewSnapshots, badCores = 0;
     int firstBad = -1;
     bool wireMatches = true;
+    bool epochMatches = true;
     for (uint32_t core = 0; core < cores; ++core) {
         const auto& record = observed[core];
         completed = std::min(completed, record.completed);
@@ -154,9 +162,12 @@ int Run(uint32_t device, uint32_t mode, const char* path, uint32_t cores)
             stages[i] = stages[i] && match;
             coreMatches = coreMatches && match;
         }
-        const bool wire = mode != 3 || MatchesWire(record, sources[core]);
+        const bool wire = mode < 3 || MatchesWire(record, sources[core], 119808 + (mode == 4 ? core * 32 : 0));
         wireMatches = wireMatches && wire;
-        if (!coreMatches || !wire) {
+        const bool epoch = mode != 4 || (!epochCopyStatus && std::all_of(epochs[core].begin(), epochs[core].end(),
+                                                                         [](uint32_t value) { return value == 1; }));
+        epochMatches = epochMatches && epoch;
+        if (!coreMatches || !wire || !epoch) {
             ++badCores;
             if (firstBad < 0) firstBad = int(core);
         }
@@ -170,7 +181,8 @@ int Run(uint32_t device, uint32_t mode, const char* path, uint32_t cores)
         std::cout << (stages[i] ? "true" : "false");
     }
     std::cout << ']';
-    if (mode == 3) std::cout << ",\"wire_matches\":" << (wireMatches ? "true" : "false");
+    if (mode >= 3) std::cout << ",\"wire_matches\":" << (wireMatches ? "true" : "false");
+    if (mode == 4) std::cout << ",\"epoch_matches\":" << (epochMatches ? "true" : "false");
     std::cout << '}' << std::endl;
     // Failed-kernel evidence has already been emitted. Release this process's
     // resources through the normal runtime path; no physical-device reset.
@@ -183,7 +195,7 @@ int Run(uint32_t device, uint32_t mode, const char* path, uint32_t cores)
     aclrtFree(storage);
     aclrtDestroyStream(stream);
     aclFinalize();
-    return kernelStatus || copyStatus || badCores || !wireMatches ? 1 : 0;
+    return kernelStatus || copyStatus || epochCopyStatus || badCores || !wireMatches || !epochMatches ? 1 : 0;
 }
 }  // namespace
 
@@ -194,7 +206,7 @@ int main(int argc, char** argv)
             throw std::runtime_error("Usage: deepep_rdma_view_hardware DEVICE MODE ELF [CORES]");
         const auto device = uint32_t(std::stoul(argv[1])), mode = uint32_t(std::stoul(argv[2]));
         const auto cores = argc == 5 ? uint32_t(std::stoul(argv[4])) : 1U;
-        if (device > 15 || mode > 3 || !cores || cores > 56)
+        if (device > 15 || mode > 4 || !cores || cores > 56)
             throw std::runtime_error("Invalid metadata probe device/mode/cores");
         return Run(device, mode, argv[3], cores);
     } catch (const std::exception& error) {

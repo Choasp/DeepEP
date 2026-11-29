@@ -40,6 +40,7 @@ if(UBX_BUILD_HARDWARE_TESTS)
             --static --allow-multiple-definition -o "${RDMA_VIEW_PROBE}.o"
         DEPENDS tests/hardware/rdma_view_probe.cpp include/ubx/rdma_view_probe.h
             include/ubx/deepep_rdma.h include/ubx/rdma_binding.h include/ubx/vector_sender_plan.h
+        include/ubx/compact_wqe.h include/ubx/vector_epoch.h
             "${DEEPEP_HEADERS}/deep_ep/comm/rdma.hpp" "${DEEPEP_HEADERS}/deep_ep/comm/rdma_wire.hpp"
         VERBATIM)
     add_custom_target(deepep_rdma_view_probe_kernel DEPENDS "${RDMA_VIEW_PROBE}.o")

@@ -5,12 +5,15 @@
 #include "ubx/rdma_view_probe.h"
 #include "ubx/vector_sender_plan.h"
 #include "ubx/compact_wqe.h"
+#include "ubx/vector_epoch.h"
 
 namespace {
 constexpr uint32_t kMaskOffset = ubx::kFullRouteBytes;
 constexpr uint32_t kRecordsOffset = kMaskOffset + ubx::kVectorPlanBytes;
 constexpr uint32_t kContextOffset = kRecordsOffset + ubx::kMaxTasks * sizeof(ubx::SendTask) + 512;
 constexpr uint32_t kWireOffset = kContextOffset + 1024;
+constexpr uint32_t kEpochCopyOffset = kWireOffset + 1024;
+constexpr uint32_t kEpochOffset = kWireOffset + 2048;
 
 __aicore__ inline void FinishSnapshot(__gm__ ubx::RdmaViewProbeResult* output, uint32_t stage)
 {
@@ -83,6 +86,8 @@ extern "C" __global__ __aicore__ void deepep_rdma_view_probe(__gm__ ubx::RdmaVie
     SnapshotRaw(output, sourceAddress);
     const auto loaded = TileXR::RdmaDeviceDetail::LoadView(source);
     SnapshotView(output, 1, loaded);
+    ubx::VectorEpoch epoch(workspace[kEpochOffset]);
+    if (args->mode == 4) epoch.Begin(loaded.localAddress);
 
     if (args->mode) {
         AscendC::GlobalTensor<uint32_t> routes;
@@ -92,7 +97,7 @@ extern "C" __global__ __aicore__ void deepep_rdma_view_probe(__gm__ ubx::RdmaVie
                              AscendC::DataCopyExtParams{1, 32 * ubx::kTopK * 4, 0, 0, 0},
                              AscendC::DataCopyPadExtParams<uint32_t>{false, 0, 0, 0});
         deep_ep::rdma::detail::sync<AscendC::HardEvent::MTE2_V>();
-        ubx::CompareRouteMasks(32, 16, args->mode == 3 ? 8 : 4, workspace.ReinterpretCast<uint32_t>(),
+        ubx::CompareRouteMasks(32, 16, args->mode >= 3 ? 8 : 4, workspace.ReinterpretCast<uint32_t>(),
                                workspace[kMaskOffset]);
     }
     uint32_t count = 0;
@@ -109,10 +114,22 @@ extern "C" __global__ __aicore__ void deepep_rdma_view_probe(__gm__ ubx::RdmaVie
     SnapshotView(output, 4, context.View());
     SnapshotQueue(output, 5, context.Queue());
     context.FinishRestore();
-    if (args->mode == 3) {
+    if (args->mode >= 3) {
         // The failing full-kernel PC maps to this same value-copy constructor.
         // Encoding writes UB only; this probe never publishes or rings a NIC.
         auto config = ubx::SenderConfig{0, 32, {0, 114688, 118784, 119808, 0, 131072}};
+        int32_t epochReady = -1;
+        if (args->mode == 4) {
+            config.layout.epochFlags += uint64_t(core) * ubx::kFlagBytes;
+            epoch.Copy(workspace[kEpochCopyOffset].ReinterpretCast<uint32_t>(), 8);
+            epochReady = GetTPipePtr()->AllocEventID<AscendC::HardEvent::V_MTE3>();
+            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(epochReady);
+            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(epochReady);
+            AscendC::GlobalTensor<uint8_t> target;
+            target.SetGlobalBuffer(
+                reinterpret_cast<__gm__ uint8_t*>(context.View().localAddress + config.layout.epochFlags), 32);
+            AscendC::DataCopyPad(target, workspace[kEpochCopyOffset], AscendC::DataCopyExtParams{1, 32, 0, 0, 0});
+        }
         const auto records = workspace[kRecordsOffset].ReinterpretCast<uint32_t>();
         const auto owned = ubx::OwnedTasks(count, 0);
         ubx::CompactWqeBatch batch(config, records, owned, workspace[kWireOffset]);
@@ -124,6 +141,10 @@ extern "C" __global__ __aicore__ void deepep_rdma_view_probe(__gm__ ubx::RdmaVie
         AscendC::DataCopyPad(target, workspace[kWireOffset + TileXR::RdmaWire::kPipelineWqeOffset],
                              AscendC::DataCopyExtParams{1, 128, 0, 0, 0});
         deep_ep::rdma::detail::sync<AscendC::HardEvent::MTE3_S>();
+        if (epochReady >= 0) {
+            GetTPipePtr()->ReleaseEventID<AscendC::HardEvent::V_MTE3>(epochReady);
+            epoch.ReleaseInput();
+        }
     }
     SnapshotView(output, 6, context.View());
     context.Save();
