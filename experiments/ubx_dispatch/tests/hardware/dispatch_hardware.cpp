@@ -63,6 +63,45 @@ int CopyQueueState(TileXRRDMADeviceState& out, uint64_t address)
     return aclrtMemcpy(&out, sizeof(out), reinterpret_cast<void*>(address), sizeof(out), ACL_MEMCPY_DEVICE_TO_HOST);
 #endif
 }
+#ifdef UBX_DEEPEP_RDMA
+// Read only after the original stream failure. Keep descriptor bytes in the
+// local evidence file so diagnostics do not change successful kernel timing.
+void WriteQueueWire(std::ostream& out, const TileXRRDMADeviceView& view, const TileXRRDMADeviceState& state)
+{
+    std::array<uint32_t, 16> cqe{};
+    std::array<uint32_t, 64> sq{};
+    const auto& queue = view.queue;
+    const uint64_t cqSlot = state.cqConsumer & (queue.cqDepth - 1U);
+    const uint64_t sqSlot = state.completed & (queue.sqDepth - 1U);
+    const int cqCopy =
+        aclrtMemcpy(cqe.data(), sizeof(cqe), reinterpret_cast<void*>(queue.cq + cqSlot * queue.cqEntryBytes),
+                    sizeof(cqe), ACL_MEMCPY_DEVICE_TO_HOST);
+    const size_t first = std::min(sizeof(sq), size_t(queue.sqDepth - sqSlot) * 64U);
+    int sqCopy = aclrtMemcpy(sq.data(), sizeof(sq), reinterpret_cast<void*>(queue.sq + sqSlot * 64U), first,
+                             ACL_MEMCPY_DEVICE_TO_HOST);
+    if (!sqCopy && first < sizeof(sq))
+        sqCopy = aclrtMemcpy(reinterpret_cast<uint8_t*>(sq.data()) + first, sizeof(sq) - first,
+                             reinterpret_cast<void*>(queue.sq), sizeof(sq) - first, ACL_MEMCPY_DEVICE_TO_HOST);
+    out << ",\"wire\":{\"cq_copy_error\":" << cqCopy << ",\"sq_copy_error\":" << sqCopy << ",\"qpn\":" << queue.qpn
+        << ",\"local_base\":" << view.localAddress << ",\"local_bytes\":" << view.localBytes
+        << ",\"remote_base\":" << view.remoteAddress << ",\"remote_bytes\":" << view.remoteBytes
+        << ",\"local_key\":" << view.localKey << ",\"remote_key\":" << view.remoteKey
+        << ",\"sq_start\":" << state.completed << ",\"wr_start\":" << state.reserved[1] - state.reserved[3]
+        << ",\"cq_words\":[";
+    if (!cqCopy)
+        for (size_t i = 0; i < cqe.size(); ++i) {
+            if (i) out << ',';
+            out << cqe[i];
+        }
+    out << "],\"sq_words\":[";
+    if (!sqCopy)
+        for (size_t i = 0; i < sq.size(); ++i) {
+            if (i) out << ',';
+            out << sq[i];
+        }
+    out << "]}";
+}
+#endif
 void Transport(bool memory, const std::string& bootstrap, const char* nic)
 {
     setenv("TILEXR_ENABLE_IPC", memory ? "1" : "0", 1);
@@ -693,7 +732,11 @@ int main(int argc, char** argv)
                         if (i) flags << ',';
                         flags << source[i];
                     }
-                flags << "]}";
+                flags << ']';
+#ifdef UBX_DEEPEP_RDMA
+                if (!stateCopy) WriteQueueWire(flags, view, state);
+#endif
+                flags << '}';
             }
             flags << "]}";
             // 失败后只读现有记录；首尾模式只能识别已完成核，不增加业务内部打点。
