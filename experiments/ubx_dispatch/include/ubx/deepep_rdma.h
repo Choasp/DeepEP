@@ -13,42 +13,18 @@ public:
     __aicore__ explicit DispatchRdmaContext(const AscendC::LocalTensor<uint8_t>&) {}
     __aicore__ uint32_t BeginRestore(const __gm__ TileXRRDMADeviceView* source)
     {
-        source_ = source;
+        // Host keeps this view and its MRs immutable until all WRs complete.
         view_ = TileXR::RdmaDeviceDetail::LoadView(source);
         return Check(deep_ep::rdma::bind_queue(context_, normalize_rdma_queue(view_), view_.queue.state));
     }
     __aicore__ uint32_t FinishRestore()
     {
-        Check(context_.state.error);
-        RefreshMemory();
-        return 0;
+        return Check(context_.state.error);
     }
     __aicore__ uint32_t Restore(const __gm__ TileXRRDMADeviceView* source)
     {
         BeginRestore(source);
         return FinishRestore();
-    }
-    __aicore__ void RefreshMemory()
-    {
-        // The Host descriptor remains immutable through quiet. Load its MR
-        // fields at use rather than keeping a scalar snapshot across planning.
-        const auto* source = reinterpret_cast<const __gm__ volatile TileXRRDMADeviceView*>(source_);
-        auto& queue = context_.queue;
-        if (source->queue.state != context_.state_address || source->queue.qpn != queue.qpn ||
-            source->queue.sq != queue.sq || source->queue.cq != queue.cq)
-            Check(deep_ep::rdma::Status::protocol_error);
-        queue.local_address = source->localAddress;
-        queue.local_bytes = source->localBytes;
-        queue.remote_address = source->remoteAddress;
-        queue.remote_bytes = source->remoteBytes;
-        queue.local_key = source->localKey;
-        queue.remote_key = source->remoteKey;
-        view_.localAddress = queue.local_address;
-        view_.localBytes = queue.local_bytes;
-        view_.remoteAddress = queue.remote_address;
-        view_.remoteBytes = queue.remote_bytes;
-        view_.localKey = queue.local_key;
-        view_.remoteKey = queue.remote_key;
     }
     __aicore__ uint32_t Save()
     {
@@ -70,7 +46,6 @@ public:
 private:
     TileXRRDMADeviceView view_{};
     deep_ep::rdma::QueueContext context_{};
-    const __gm__ TileXRRDMADeviceView* source_ = nullptr;
 };
 
 template <class Trace>
@@ -86,7 +61,6 @@ public:
     {
         if (!count) return 0;
         (void)view;
-        context_.RefreshMemory();
         const auto& memory = context_.View();
         auto& q = context_.Queue();
 #ifdef UBX_RDMA_CAPTURE_VIEW
@@ -98,6 +72,28 @@ public:
                                                     TileXR::RdmaWire::kPipelineWqeOffset, count, blocks));
         return 0;
     }
+    __aicore__ void copy_sq(uint64_t address, uint32_t offset, uint32_t bytes)
+    {
+        // Native SQ/DBR bytes are written only through MTE3. The Scalar-owned
+        // stop byte is separately cleaned/invalidated before this publication.
+        // Match the native publication dependency; no Scalar dirty line follows
+        // this MTE3 write. Completion is required before DB or scratch reuse.
+        AscendC::GlobalTensor<uint8_t> target;
+        target.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t*>(address), bytes);
+        deep_ep::rdma::detail::sync<AscendC::HardEvent::S_MTE3>();
+        AscendC::DataCopyPad(target, scratch_[offset], AscendC::DataCopyExtParams{1, bytes, 0, 0, 0});
+        deep_ep::rdma::detail::sync<AscendC::HardEvent::MTE3_S>();
+    }
+    __aicore__ void publish_sq(const deep_ep::rdma::Queue& queue, uint32_t head)
+    {
+        if (!queue.pi_on_chip) {
+            write_word(384, deep_ep::rdma::be32(head));
+            copy_sq(queue.sq_doorbell_record, 384, 4);
+        }
+        // normalize_rdma_queue aliases software counters into private state.
+        // post_send_batch already advanced that state; Save persists it once.
+        ring_sq_doorbell(queue, head);
+    }
     __aicore__ void read_cqe(uint64_t address)
     {
         if (!polling_) {
@@ -107,12 +103,13 @@ public:
         ++polls_;
         DeviceIo::read_cqe(address);
     }
-    __aicore__ void publish_completion(const deep_ep::rdma::Queue& queue, uint32_t sq_tail, uint32_t cq_tail)
+    __aicore__ void publish_completion(const deep_ep::rdma::Queue& queue, uint32_t, uint32_t cq_tail)
     {
         trace_.Mark(TileXR::RdmaWire::TaskPipelineEvent::PollEnd);
         trace_.Mark(uint32_t(TileXR::RdmaWire::TaskPipelineEvent::PollSummary),
                     polls_ & 65535U, (polls_ >> 16) & 255U, polls_ >> 24);
-        DeviceIo::publish_completion(queue, sq_tail, cq_tail);
+        write_word(384, deep_ep::rdma::be32(cq_tail & 0xffffffU));
+        copy_sq(queue.cq_doorbell_record, 384, 4);
         trace_.Mark(TileXR::RdmaWire::TaskPipelineEvent::RetireEnd);
         polling_ = false;
         polls_ = 0;
@@ -121,12 +118,12 @@ public:
     {
         auto& q = context_.Queue();
         const auto status = deep_ep::rdma::quiet(q.queue, q.state, *this, 10000000);
-        context_.Save();
+        // The owning dispatch/route caller saves once after quiet. Check still
+        // persists a failed queue before trapping.
         context_.Check(status);
     }
     __aicore__ uint32_t post_send(uint64_t remote_offset, uint64_t local_offset, uint32_t bytes)
     {
-        context_.RefreshMemory();
         auto& q = context_.Queue();
         return context_.Check(deep_ep::rdma::post_send(q.queue, q.state, *this, remote_offset,
                                                        local_offset, bytes));

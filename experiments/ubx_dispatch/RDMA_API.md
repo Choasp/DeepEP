@@ -85,6 +85,15 @@ Host 沿用此前验证过的原生 QP/MR 创建及 IPC 映射。
 [`rdma_binding.h`](include/ubx/rdma_binding.h) 把这些描述转换为新接口的 Queue；pending 环只使用
 provider 已分配空间，例如在 8191 项中使用 4096 项，不扩张底层 buffer。
 
+原生适配层在每次恢复时只读取一次 view/MR 快照，Host 在本次使用期间保持描述符不变。
+发送核在 Vector 生成路由掩码期间恢复 QP 状态，随后才等待并打包规划结果。
+原生绑定的 SQ/CQ 软件计数都指向本 AIV 独占的持久化 state，因此由调用方在 quiet 后统一 Save，
+不在发布和回收时分别刷写每个计数。错误路径仍先保存失败状态再退出。
+SQ 正文与 doorbell record 只通过 MTE3 写入，保留 S_MTE3 和 MTE3_S 依赖，完成后再通知 NIC；
+不再对这些 MTE3 写入重复执行 Scalar cache 清理。Scalar 写入的 stop 字节仍清理并失效缓存，
+NIC 写入的 CQE 在读取前仍失效缓存。这些优化只用于原生 dispatch 适配层，SHMEM 绑定使用的
+通用 DeviceIo 仍逐项发布软件计数并保留原有缓存操作。
+
 Payload 沿用原向量编码器，把 hidden/scales/weights/flag 四个片段编码为一条 WRITE，并保留
 相邻 token 合包。新接口负责发布批次及验证批尾 CQE。Route QP 使用新封装的单片段发送和 quiet。
 独立的 round-barrier kernel 在算子计时之外使用它自己的原生实现；其他 DeepEP 算子没有切换接口。

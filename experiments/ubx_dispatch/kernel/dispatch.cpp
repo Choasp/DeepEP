@@ -209,19 +209,13 @@ __aicore__ inline uint32_t Send(const ubx::SenderLaunchArgs& args, uint32_t core
         workspace.ReinterpretCast<uint32_t>(), workspace[kMaskOffset]);
     const auto records = workspace[kTaskOffset].ReinterpretCast<uint32_t>();
     uint32_t taskCount = 0U;
-#ifdef UBX_DEEPEP_RDMA
-    // 新context在Vector规划完成后恢复，资源描述不跨越规划窗口。
-    ubx::PackFullMasks(config.bs, workspace[kMaskOffset], records, taskCount);
-#endif
-    // Native后端在规划期预取；route/规划工作区与context不重叠。
+    // Scalar恢复context时，Vector继续生成掩码；规划工作区与context不重叠。
     const auto* view=reinterpret_cast<const __gm__ TileXRRDMADeviceView*>(args.qpViews)+core;
     DispatchRdmaContext context(workspace[contextOffset]);
     trace.Mark(ubx::profile::QpPrefetchBegin);
     context.BeginRestore(view);
     trace.Mark(ubx::profile::QpPrefetchEnd);
-#ifndef UBX_DEEPEP_RDMA
     ubx::PackFullMasks(config.bs, workspace[kMaskOffset], records, taskCount);
-#endif
     // 空任务也先收完state读取，避免退出后MTE2仍写context UB。
     trace.Mark(ubx::profile::QpRestoreFinishBegin);
     context.FinishRestore();
@@ -713,13 +707,16 @@ __aicore__ inline void PostRouteSend(const ubx::RouteSyncArgs& sync,uint32_t bs,
     // Begin 已下发本轮 epoch 的 MTE2 读取。先提交 Vector 准备，让 Scalar 同时读取发送参数和队列进度。
     epoch.Prepare();
     send.qpView=RouteQpAddress(sync,core);
-    const auto view=TileXR::RdmaDeviceDetail::LoadView(
-        reinterpret_cast<const __gm__ TileXRRDMADeviceView*>(send.qpView));
-    const uint64_t localOffset=view.localBytes-sync.routeBytes+sync.roundOffset;
-    const auto* offsets=reinterpret_cast<const __gm__ uint64_t*>(sync.remoteOffsets);
-    const RouteWqe batch{localOffset,offsets[core],ubx::RouteSlotBytes(bs)};
 #ifdef UBX_DEEPEP_RDMA
     send.context.Restore(reinterpret_cast<const __gm__ TileXRRDMADeviceView*>(send.qpView));
+    const auto& view=send.context.View();
+#else
+    const auto view=TileXR::RdmaDeviceDetail::LoadView(
+        reinterpret_cast<const __gm__ TileXRRDMADeviceView*>(send.qpView));
+#endif
+    const uint64_t localOffset=view.localBytes-sync.routeBytes+sync.roundOffset;
+    const auto* offsets=reinterpret_cast<const __gm__ uint64_t*>(sync.remoteOffsets);
+#ifdef UBX_DEEPEP_RDMA
     TileXR::RdmaDeviceDetail::Sync<AscendC::HardEvent::V_MTE3>();
     CopyRouteOut(send.context.View().localAddress+localOffset+ubx::RouteFlagOffset(bs),
         epoch.Values().ReinterpretCast<uint8_t>(),ubx::kRouteFlagBytes);
@@ -727,6 +724,7 @@ __aicore__ inline void PostRouteSend(const ubx::RouteSyncArgs& sync,uint32_t bs,
     ubx::DispatchRdmaIo<ubx::NoSenderProfile> io(send.context,w[512U],trace);
     io.post_send(offsets[core],localOffset,ubx::RouteSlotBytes(bs));
 #else
+    const RouteWqe batch{localOffset,offsets[core],ubx::RouteSlotBytes(bs)};
     RouteQueueIo io(view.queue.state,w,send);
     io.Restore();
     // MTE3 写紧邻正文的 epoch，stop 发布的完成等待同时排空这次写入。
@@ -742,6 +740,7 @@ __aicore__ inline void FinishRouteSend(RouteSendState& send,const AscendC::Local
     ubx::NoSenderProfile trace;
     ubx::DispatchRdmaIo<ubx::NoSenderProfile> io(send.context,w[512U],trace);
     io.quiet();
+    send.context.Save();
 #else
     // 业务搬运排空后回收CQE，将下一轮所需的完成状态写回GM。
     const auto view=TileXR::RdmaDeviceDetail::LoadView(
