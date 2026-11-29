@@ -118,7 +118,9 @@ def verify_rank(
             assert row["clock_target"] > 0 and row["clock_target"] % (row["tick_hz"] // 1000) == 0
             assert row["clock_local_deadline"] > 0
             assert all(
-                0 <= c["profile"]["start"] - row["clock_local_deadline"] < row["tick_hz"] / 4000 for c in row["cores"]
+                c["profile"]["start"] >= row["clock_local_deadline"]
+                and (r < 10 or c["profile"]["start"] - row["clock_local_deadline"] < row["tick_hz"] / 4000)
+                for c in row["cores"]
             )
         assert row.get("kernel_profile_enabled", True) == (not no_profile)
         assert row.get("profile_mode", "none" if no_profile else "full") == profile_mode

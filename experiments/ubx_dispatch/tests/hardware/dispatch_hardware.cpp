@@ -857,12 +857,23 @@ int main(int argc, char** argv)
             require(timing[0] <= timing[1] && timing[2] == r + 1U && timing[3] == node, "round barrier stamps");
             json << "{\"clock_aligned\":" << (clockAligned ? "true" : "false");
             if (clockAligned) {
+                const auto entryRange =
+                    std::minmax_element(profiles.begin(), profiles.end(),
+                                        [](const ubx::SenderProfileRecord& a, const ubx::SenderProfileRecord& b) {
+                                            return a.start < b.start;
+                                        });
                 require(std::all_of(profiles.begin(), profiles.end(),
                                     [&](const ubx::SenderProfileRecord& p) {
+                                        // Cold kernel loading may delay warmup entry. Only
+                                        // measured rounds must meet the 250us launch window.
                                         return p.start >= clockDeadlines[r] &&
-                                               p.start - clockDeadlines[r] < tickHz / 4000;
+                                               (r < warmup || p.start - clockDeadlines[r] < tickHz / 4000);
                                     }),
-                        "Dispatch missed shared target by 250us or started before deadline");
+                        "Dispatch missed shared target by 250us or started before deadline: round=" +
+                            std::to_string(r) + " min_lag_cycles=" +
+                            std::to_string(int64_t(entryRange.first->start) - int64_t(clockDeadlines[r])) +
+                            " max_lag_cycles=" +
+                            std::to_string(int64_t(entryRange.second->start) - int64_t(clockDeadlines[r])));
                 json << ",\"clock_target\":" << clockTargets[r] << ",\"clock_local_deadline\":" << clockDeadlines[r];
             }
             json << ",\"node\":" << node << ",\"rank\":" << rank << ",\"bs\":" << bs << ",\"seed\":" << seed
