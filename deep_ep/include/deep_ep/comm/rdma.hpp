@@ -4,7 +4,12 @@
 
 #include <deep_ep/comm/rdma_wire.hpp>
 #include "kernel_operator.h"
-#include "device/gm2gm/engine/shmem_device_rdma.h"
+#include "device/gm2gm/engine/shmemi_device_rdma.h"
+#include "device/shmemi_device_common.h"
+
+#if !defined(ACLSHMEMI_RDMA_K_BACKEND_HNS_1825)
+#error "DeepEP device RDMA requires the pinned HNS-1825 SDK"
+#endif
 
 namespace deep_ep {
 namespace rdma {
@@ -164,9 +169,9 @@ __aicore__ inline Status bind_queue(QueueContext& context, uint32_t peer, uint32
                                     uint64_t state_address, uint64_t pending_address, uint32_t pending_capacity = 64,
                                     uint32_t max_sges = 4)
 {
-    static_assert(ACLSHMEMI_K_RDMA_BACKEND == aclshmemi_rdma_backend_t::HNS_1825,
-                  "DeepEP device RDMA requires the pinned HNS-1825 SDK");
-    const auto* info = aclshmemi_qp_info_fetch();
+    // Same metadata lookup as SHMEM's aclshmemi_qp_info_fetch, without importing
+    // its public send/quiet implementation and unrelated backend definitions.
+    const auto* info = reinterpret_cast<const __gm__ aclshmemi_rdma_info*>(aclshmemi_get_qp_info_address(0));
     const auto* shmem = aclshmemi_get_state();
     if (peer >= uint32_t(shmem->npes) || peer == uint32_t(shmem->mype) || !qp_idx || qp_idx >= info->qp_num ||
         !state_address || (state_address & 63U) || (pending_address & 7U))
