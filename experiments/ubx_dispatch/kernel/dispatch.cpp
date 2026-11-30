@@ -415,16 +415,8 @@ struct DeviceSenderProfile {
 __aicore__ inline void SaveProfile(uint64_t address, const ubx::SenderProfileRecord& record,
     const AscendC::LocalTensor<uint8_t>& workspace) {
     const auto words = workspace.ReinterpretCast<uint64_t>();
-    // Read each live Scalar field through its declared type. Walking the whole
-    // object through uint64_t* crosses separate members and arrays.
-    words.SetValue(0U,record.start);words.SetValue(1U,record.end);
-    words.SetValue(2U,record.status);words.SetValue(3U,record.active);
-    for(uint32_t i=0U;i<ubx::ProfileStageCount;++i)
-        words.SetValue(uint32_t(offsetof(ubx::SenderProfileRecord,ticks)/8U)+i,record.ticks[i]);
-    for(uint32_t i=0U;i<ubx::ProfilePointCount;++i)
-        words.SetValue(uint32_t(offsetof(ubx::SenderProfileRecord,points)/8U)+i,record.points[i]);
-    words.SetValue(offsetof(ubx::SenderProfileRecord,eventCount)/8U,record.eventCount);
-    words.SetValue(offsetof(ubx::SenderProfileRecord,eventDropped)/8U,record.eventDropped);
+    const auto* source = reinterpret_cast<const uint64_t*>(&record);
+    for (uint32_t i = 0U; i < sizeof(record) / 8U; ++i) { words.SetValue(i, source[i]); }
     WriteGm(address, workspace, sizeof(record));
 }
 }
@@ -1316,11 +1308,12 @@ extern "C" __global__ __aicore__ void ubx_dispatch_profile(GM_ADDR argumentAddre
     parameters.Begin<ubx::DispatchProfileArgs>(argumentAddress);
     const uint32_t status=RunDispatch(parameters,pipe,core,round,trace,buffer);
     trace.Mark(ubx::profile::CoreEnd);record.end=trace.Now();record.status=status;
-    const auto w=buffer.Get<uint8_t>();
     // 输出结果和运行时状态由测试核验；不在kernel内增加跨核状态审计。
     WriteGm(parameters.Load<uint64_t>(offsetof(ubx::DispatchProfileArgs,events))+ubx::DispatchEventOffset(core),
         eventStorage,uint32_t(record.eventCount)*16U);
-    SaveProfile(parameters.Load<uint64_t>(offsetof(ubx::DispatchProfileArgs,profiles))+uint64_t(core)*sizeof(record),record,w);
+    // The trace allocation is exclusive to Scalar profiling. WriteGm completed
+    // its MTE3 export, so its prefix can now stage the profile record.
+    SaveProfile(parameters.Load<uint64_t>(offsetof(ubx::DispatchProfileArgs,profiles))+uint64_t(core)*sizeof(record),record,eventStorage);
 }
 
 // 仅core_total：中间业务以NoSenderProfile实例化，只有这里的首尾读取系统计数器。
