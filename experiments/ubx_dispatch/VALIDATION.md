@@ -284,3 +284,64 @@ Collection evidence is task `ep32-rdma-clock-traces`, event
 `green-ec6e83d0557e45e4ad92d616b61843c9`, script commit
 `6e15f6d1d0e9be67f217dfd0dfd740708076a863`. The green-local directory is
 `D:\ChenBohao\02-TileXR\harness\plugins\cross-zone-development\.state\8e05b21d-d1d6-407d-b916-1902c06557d2\artifacts\ep32-rdma-clock-full-b776d5d`.
+
+## Submission bookkeeping optimization: synchronized performance
+
+Implementation `a6c557c4adeca7d6ce8dd839b70d4f55ea294a3b` was measured with
+the same EP32 topology, clock SDK and full-profile global-span boundary described
+above, using 10 warmup and 30 measured rounds per batch size. The changes reuse
+one immutable QP/MR snapshot, start QP restoration before mask packing finishes,
+save queue state once per submission, and remove redundant native-adapter cache
+flushes and software counter mirrors. Other operators are unchanged.
+
+The profile record now uses natural Scalar alignment instead of `alignas(32)`;
+its 192-byte size, field offsets, GM allocation alignment and record stride are
+unchanged. This restored usable profile timestamps in this build. It does not
+establish a general compiler restriction on over-aligned objects. Timing
+acceptance remains strict for all rounds, including warmups; the unsuccessful
+serialization and staging workarounds were removed.
+
+All times below are microseconds. These runs completed with clock alignment and
+32 last-round traces per batch size.
+
+| Batch size | Global span mean | P50 | P95 | Min–max | Stddev | Mean rank entry spread | Maximum-rank CANN event mean |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 32 | 35.971 | 36.025 | 38.259 | 33.708–38.709 | 1.232 | 0.201 | 43.701 |
+| 64 | 43.914 | 43.824 | 45.019 | 42.673–46.703 | 0.705 | 0.570 | 51.277 |
+| 128 | 63.925 | 63.894 | 64.949 | 62.673–65.478 | 0.674 | 0.391 | 71.592 |
+
+For BS32, the unchanged `b776d5d` baseline was also remeasured in this session:
+mean 33.957, P50 33.818, P95 34.795, standard deviation 0.592, rank entry spread
+0.256 and maximum-rank CANN event mean 41.430. That measurement completed all
+rounds; a subsequent occupancy check failed, so its saved timing records were
+recovered without calibration or kernel relaunch. Evidence is task
+`ep32-baseline-recover`, event `green-28274d4e45dd489c8c95ce333f0bf43d`, with
+server results `baseline-clock-full-bs32-control-02-host{0,1}` under the baseline
+root above.
+
+| Batch size | Baseline mean | Optimized mean | Difference | Baseline provenance |
+| --- | --- | --- | --- | --- |
+| 32 | 33.957 | 35.971 | +2.014 | Fresh baseline control |
+| 64 | 44.992 | 43.914 | -1.078 | Previous synchronized measurement |
+| 128 | 64.822 | 63.925 | -0.897 | Previous synchronized measurement |
+
+The measured benefit is mixed: BS64 and BS128 are faster in these separate runs,
+while BS32 is slower. These observations do not establish a general speedup or
+elimination of the fixed overhead, and they do not isolate individual changes.
+Per the user's narrowed scope, this final measurement phase ran performance
+cases only; no additional API, correctness or metadata-probe suites were run.
+
+Performance evidence is bound to tasks `ep32-perf-natural-align`,
+`ep32-opt-clock-bs64` and `ep32-opt-clock-bs128`, iteration 1, result events
+`green-3df5378fede245eb913782bb4c717c0d`,
+`green-bd3c17a69b0f4b448178569a0012718c` and
+`green-31a551bd6526404b817d1c8bd31fb15a`. The BS64/128 operational script commit
+is `a228d1ba85b2d529e305bd7390227f140d3b9a5b`. Server outputs are
+`/root/deepep-rdma-a6c557c4adec/results/rdma-clock-full-bs{32,64,128}-01-host{0,1}`.
+
+All 96 traces and clock/core metadata were collected on the original green
+computer, with archive and per-file SHA256 verification of 300 data files.
+Collection task `ep32-opt-clock-traces`, event
+`green-a370063e0e9d4ec19316731164ad92d9`, used the same operational script commit.
+The green-local directory is
+`D:\ChenBohao\02-TileXR\harness\plugins\cross-zone-development\.state\8e05b21d-d1d6-407d-b916-1902c06557d2\artifacts\ep32-rdma-clock-full-a6c557c`.
