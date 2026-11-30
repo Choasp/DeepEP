@@ -1308,12 +1308,11 @@ extern "C" __global__ __aicore__ void ubx_dispatch_profile(GM_ADDR argumentAddre
     parameters.Begin<ubx::DispatchProfileArgs>(argumentAddress);
     const uint32_t status=RunDispatch(parameters,pipe,core,round,trace,buffer);
     trace.Mark(ubx::profile::CoreEnd);record.end=trace.Now();record.status=status;
+    const auto w=buffer.Get<uint8_t>();
     // 输出结果和运行时状态由测试核验；不在kernel内增加跨核状态审计。
     WriteGm(parameters.Load<uint64_t>(offsetof(ubx::DispatchProfileArgs,events))+ubx::DispatchEventOffset(core),
         eventStorage,uint32_t(record.eventCount)*16U);
-    // The trace allocation is exclusive to Scalar profiling. WriteGm completed
-    // its MTE3 export, so its prefix can now stage the profile record.
-    SaveProfile(parameters.Load<uint64_t>(offsetof(ubx::DispatchProfileArgs,profiles))+uint64_t(core)*sizeof(record),record,eventStorage);
+    SaveProfile(parameters.Load<uint64_t>(offsetof(ubx::DispatchProfileArgs,profiles))+uint64_t(core)*sizeof(record),record,w);
 }
 
 // 仅core_total：中间业务以NoSenderProfile实例化，只有这里的首尾读取系统计数器。

@@ -114,7 +114,9 @@ enum Event : uint32_t {
     LocalSenderDrainBegin = 1546, LocalSenderDrainEnd = 1547
 };
 }
-struct alignas(32) SenderProfileRecord {
+// GM allocation and the 192-byte stride provide the transfer alignment.
+// Keep the Scalar snapshot naturally aligned, like the RDMA queue snapshot.
+struct SenderProfileRecord {
     uint64_t start, end, status, active;
     uint64_t ticks[ProfileStageCount];
     uint64_t points[ProfilePointCount];
